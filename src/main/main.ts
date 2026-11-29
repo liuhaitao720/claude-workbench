@@ -472,6 +472,37 @@ async function evalProbeJson<T>(win: BrowserWindow, script: string, what: string
   }
 }
 
+/**
+ * v2.3.0 收口截图（可选：环境变量 CWB_PROBE_SHOTS=<目录>）。探针本来就在隔离的临时
+ * userData 里用占位任务跑真实界面，截出的图天然只含占位数据（确认单 7.8）。
+ * 只做 I/O；任何失败只记日志，不影响键位判定。
+ */
+async function captureProbeShot(win: BrowserWindow, dir: string, name: string): Promise<void> {
+  await sleep(450) // 等 React 提交与过渡动画落定
+  const image = await win.capturePage()
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, `${name}.png`), image.toPNG())
+  console.log(`[probe-keys] shot ${name}`)
+}
+
+const PROBE_SHOT_CLICK = (selector: string): string =>
+  `(function () { var el = document.querySelector(${JSON.stringify(selector)}); if (!el) return 'MISSING'; el.click(); return 'OK' })()`
+const PROBE_SHOT_ESC =
+  "(function () { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return 'OK' })()"
+const PROBE_SHOT_CONTEXT_MENU =
+  "(function () { var el = document.querySelector('.task-main'); if (!el) return 'MISSING'; el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 140 })); return 'OK' })()"
+/** 打开设置：侧栏 ⚙ 按钮的可访问名称是「设置」；找不到时把候选名称回显，便于调整选择器 */
+const PROBE_SHOT_SETTINGS_OPEN =
+  "(function () { var btn = Array.from(document.querySelectorAll('button')).find(function (b) { var n = b.getAttribute('aria-label') || b.getAttribute('title') || ''; return n === '设置' }); if (!btn) return 'MISSING:' + Array.from(document.querySelectorAll('button[aria-label]')).map(function (b) { return b.getAttribute('aria-label') }).join('|'); btn.click(); return 'OK' })()"
+/** 设置 → 通知分类（导航项文案含「通知」） */
+const PROBE_SHOT_SETTINGS_NOTIFY =
+  "(function () { var nav = document.querySelector('.settings-nav'); if (!nav) return 'MISSING:nav'; var item = Array.from(nav.querySelectorAll('button')).find(function (b) { return (b.textContent || '').indexOf('通知') >= 0 }); if (!item) return 'MISSING:' + Array.from(nav.querySelectorAll('button')).map(function (b) { return (b.textContent || '').trim().slice(0, 8) }).join('|'); item.click(); return 'OK' })()"
+/** 切换界面主题：主题偏好存 localStorage('cwb-theme')，生效值写 <html data-theme> */
+const PROBE_SHOT_THEME = (theme: 'dark' | 'light'): string =>
+  `(function () { try { localStorage.setItem('cwb-theme', ${JSON.stringify(theme)}) } catch (e) {} document.documentElement.dataset.theme = ${JSON.stringify(theme)}; return document.documentElement.dataset.theme })()`
+const PROBE_SHOT_SCROLL_INTO_VIEW = (selector: string): string =>
+  `(function () { var el = document.querySelector(${JSON.stringify(selector)}); if (!el) return 'MISSING'; el.scrollIntoView({ block: 'center' }); return 'OK' })()`
+
 /** 等全部任务 PTY 输出静息（quietMs 内无增长）；超时返回 false，由调用方决定是否致命 */
 async function waitSinkQuiet(sink: PtyByteSink, taskIds: readonly string[], quietMs: number, timeoutMs: number): Promise<boolean> {
   const lens = (): number => taskIds.reduce((sum, id) => sum + sink.bytes(id).length, 0)
@@ -555,6 +586,11 @@ async function runProbeKeys(ctx: AppContext, sink: PtyByteSink): Promise<void> {
   }
   if (!hookReady) smokeFail('renderer test hook (__cwbTest.openTask) not available — is ?smoke=1 loaded?')
 
+  // 收口截图（可选）：零项目引导卡必须在建任何项目之前截
+  const shotsDir = process.env['CWB_PROBE_SHOTS']
+  if (shotsDir !== undefined && shotsDir !== '') {
+    await captureProbeShot(win, shotsDir, 'p6-empty-guide-dark')
+  }
   const projectDir = join(app.getPath('userData'), 'probe-keys-project')
   mkdirSync(projectDir, { recursive: true })
   const project = await ctx.addProject(projectDir)
@@ -719,6 +755,87 @@ async function runProbeKeys(ctx: AppContext, sink: PtyByteSink): Promise<void> {
     console.log(
       `[probe-keys] bridge POST http=${bridge.httpStatus ?? 'n/a'} capsule=${JSON.stringify(bridge.capsuleText)} activity=${String(ctx.activity.current(firstTaskId))}`
     )
+  }
+
+  // 收口截图（可选）：全部测量已完成，下面的操作不再影响键位记录
+  if (shotsDir !== undefined && shotsDir !== '') {
+    try {
+      const press = async (keyCode: string): Promise<void> => {
+        await win.webContents.executeJavaScript(PROBE_FOCUS_TERMINAL_JS)
+        key(keyCode, ['control'], 'keyDown')
+        await sleep(30)
+        key(keyCode, ['control'], 'keyUp')
+      }
+      await captureProbeShot(win, shotsDir, 'p1-overview-dark')
+      // 收件箱：桥接往返留下的那 1 条待答复
+      await win.webContents.executeJavaScript(PROBE_SHOT_CLICK('[data-testid="attention-capsule"]'))
+      await captureProbeShot(win, shotsDir, 'p2-inbox-dark')
+      await win.webContents.executeJavaScript(PROBE_SHOT_ESC)
+      // 命令面板 / 快捷键一览（真实的白名单拦截路径）
+      await press('K')
+      await captureProbeShot(win, shotsDir, 'p3-palette-dark')
+      await resetOverlays()
+      await press('/')
+      await captureProbeShot(win, shotsDir, 'p3b-shortcut-sheet-dark')
+      await resetOverlays()
+      // 渲染进程重载一次：探针的项目是在渲染层挂载之后建的，侧栏不会自动出现——重载后
+      // 侧栏重新拉取项目列表，才有任务行可以右键（待答复状态会随重载丢失，所以放在后面）
+      win.webContents.reload()
+      const reloadDeadline = Date.now() + WAIT_DATA_MS
+      let reloaded = false
+      while (Date.now() < reloadDeadline && !reloaded) {
+        reloaded =
+          String(
+            await win.webContents.executeJavaScript(
+              "Boolean(window.__cwbTest && typeof window.__cwbTest.openTask === 'function' && document.querySelector('.task-main'))"
+            )
+          ) === 'true'
+        if (!reloaded) await sleep(250)
+      }
+      console.log(`[probe-keys] shot renderer reloaded: ${reloaded}`)
+      win.focus()
+      // 重载后 tab 集合已清空、没有终端可聚焦：之后关浮层只发 Esc，不走 resetOverlays()
+      // （它要求能把焦点收回终端，否则会触发 smokeFail）
+      const closeOverlay = async (): Promise<void> => {
+        await win.webContents.executeJavaScript(PROBE_SHOT_ESC)
+        await sleep(250)
+      }
+      const pressPage = async (keyCode: string): Promise<void> => {
+        key(keyCode, ['control'], 'keyDown')
+        await sleep(30)
+        key(keyCode, ['control'], 'keyUp')
+      }
+      await captureProbeShot(win, shotsDir, 'p1b-overview-sidebar-dark')
+      // 任务行右键菜单
+      await win.webContents.executeJavaScript(PROBE_SHOT_CONTEXT_MENU)
+      await captureProbeShot(win, shotsDir, 'p4-context-menu-dark')
+      await win.webContents.executeJavaScript(PROBE_SHOT_ESC)
+      // 设置 → 通知（把桌面提醒块滚进可视区）。开窗 / 切分类 / 滚动每步之间等页面落定：
+      // 不等的话抓到的是合成器里新旧两页混杂的一帧，滚动位置也会被切页后的首次布局顶回去
+      const opened = String(await win.webContents.executeJavaScript(PROBE_SHOT_SETTINGS_OPEN))
+      console.log(`[probe-keys] shot settings open: ${opened}`)
+      if (opened === 'OK') {
+        await sleep(400)
+        console.log(`[probe-keys] shot settings notify: ${String(await win.webContents.executeJavaScript(PROBE_SHOT_SETTINGS_NOTIFY))}`)
+        await sleep(400)
+        console.log(`[probe-keys] shot settings scroll: ${String(await win.webContents.executeJavaScript(PROBE_SHOT_SCROLL_INTO_VIEW('[data-testid="desktop-notify"]')))}`)
+        await sleep(400)
+        await captureProbeShot(win, shotsDir, 'p5-settings-notify-dark')
+        await win.webContents.executeJavaScript(PROBE_SHOT_ESC)
+      }
+      // 浅色主题（总览 / 命令面板 / 右键菜单）
+      await win.webContents.executeJavaScript(PROBE_SHOT_THEME('light'))
+      await captureProbeShot(win, shotsDir, 'p1b-overview-sidebar-light')
+      await pressPage('K')
+      await captureProbeShot(win, shotsDir, 'p3-palette-light')
+      await closeOverlay()
+      await win.webContents.executeJavaScript(PROBE_SHOT_CONTEXT_MENU)
+      await captureProbeShot(win, shotsDir, 'p4-context-menu-light')
+      await win.webContents.executeJavaScript(PROBE_SHOT_ESC)
+      await win.webContents.executeJavaScript(PROBE_SHOT_THEME('dark'))
+    } catch (err) {
+      console.error(`[probe-keys] shots failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   const result: ProbeKeysResult = {
