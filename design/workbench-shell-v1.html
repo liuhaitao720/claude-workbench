@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SSH Workbench · 工作台壳层改版 · 设计效果图 v1</title>
+<!--
+  设计效果图（自包含，无外部资源；示例数据均为占位，不含真实主机/账号/路径）。
+  令牌与组件尺寸逐值取自 src/renderer/src/styles.css（dark 为应用默认；[data-theme='light'] 同源）。
+  标注编号由脚本 ITEMS 表驱动，与《需求确认单_工作台壳层改版.md》的条目编号一一对应；
+  标注气泡自动排入窗口左右留白并用引线指向锚点——从构造上不压盖界面。
+  自检：window.__cwbDesignCheck() —— 气泡两两遮挡、气泡压盖窗口、页面横向溢出、文本裁切。
+  渲染实测：./node_modules/.bin/electron deploy/.design-preview/shot.cjs design/workbench-shell-v1.html <输出目录>
+-->
+<style>
+/* ───────── 应用真实令牌（styles.css :root 逐值拷贝）───────── */
+:root{
+  --bg-app:#1e1f24;--bg-panel:#191a1f;--bg-dialog:#23242b;--bg-input:#14151a;--bg-hover:#23242b;--bg-sel:#2b2d36;
+  --bg-sel-hover:#34363f;--bg-active-row:#272a35;
+  --text-max:#fff;--text-1:#ececf1;--text-2:#d7d7db;--text-3:#9a9ca6;--text-4:#9496a0;
+  --border-1:#33353d;--border-2:#26272e;--border-3:#3a3c45;--border-soft:#2b2d36;
+  --accent:#3d76b3;--accent-bg:#2f5f8f;--ok:#6ad08c;--ok-bg:#1f3d2b;--ok-border:#2c5a3d;--ok-dot:#3fb950;
+  --warn-text:#e3c66b;--warn-bg:#3a2f16;--warn-border:#5d4b1e;
+  --danger-text:#f0b0b0;--danger-text-strong:#f8c9c9;--danger-bg:#4a2222;--btn-danger-bg:#6e2b2b;--btn-danger-border:#8f3a3a;
+  --dot-busy:#d29922;--dot-await:#f85149;--dot-gray:#6b6d76;
+  --overlay:rgba(0,0,0,.55);--shadow-lg:0 12px 40px rgba(0,0,0,.5);--shadow-md:0 8px 24px rgba(0,0,0,.5);
+  --mono:'Cascadia Mono',Consolas,'JetBrains Mono',ui-monospace,monospace;
+  --ui:'Segoe UI',system-ui,-apple-system,sans-serif;
+}
+[data-theme='light']{
+  --bg-app:#f5f5f7;--bg-panel:#ececef;--bg-dialog:#ffffff;--bg-input:#ffffff;--bg-hover:#e3e6ec;--bg-sel:#dee2ea;
+  --bg-sel-hover:#d3d8e2;--bg-active-row:#dbe7f3;
+  --text-max:#1f2328;--text-1:#1f2328;--text-2:#4a4e57;--text-3:#6b7080;--text-4:#767a85;
+  --border-1:#d0d3da;--border-2:#c4c8d0;--border-3:#c4c8d0;--border-soft:#d0d3da;
+  --accent:#2f6fb0;--accent-bg:#2f6fb0;--ok:#1a7f37;--ok-bg:#e2f3e8;--ok-border:#b5dfc5;--ok-dot:#2da44e;
+  --warn-text:#9a6700;--warn-bg:#faf3d6;--warn-border:#e3d491;
+  --danger-text:#b3473e;--danger-text-strong:#a33d34;--danger-bg:#fdeaea;--btn-danger-bg:#c0392b;--btn-danger-border:#d5665e;
+  --dot-busy:#bf8700;--dot-await:#e5534b;--dot-gray:#8b8d98;
+  --overlay:rgba(0,0,0,.28);--shadow-lg:0 12px 40px rgba(0,0,0,.15);--shadow-md:0 8px 24px rgba(0,0,0,.15);
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{font:13px/1.45 var(--ui);background:#0f1013;color:#d7d7db}
+button{font-family:inherit;font-size:inherit}
+.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;display:block;flex:none}
+.i.sm{width:14px;height:14px}
+.mono{font-family:var(--mono)}
+.muted{margin:4px 0;color:var(--text-4);font-size:12px}
+
+/* ───────── 文档外壳（非应用界面）───────── */
+.doc-head{position:sticky;top:0;z-index:1000;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 20px;background:rgba(15,16,19,.96);border-bottom:1px solid #26272e}
+.doc-head h1{margin:0;font-size:15px;color:#fff;font-weight:600}
+.doc-head .sub{color:#8b8d98;font-size:12px}
+.doc-tabs{display:flex;gap:6px;flex-wrap:wrap}
+.doc-tab{padding:4px 11px;border-radius:6px;border:1px solid #33353d;background:#191a1f;color:#9a9ca6;cursor:pointer;font-size:12px}
+.doc-tab:hover{color:#ececf1;background:#23242b}
+.doc-tab.on{background:#2b2d36;color:#fff;border-color:#3d76b3}
+.doc-tools{margin-left:auto;display:flex;align-items:center;gap:14px;font-size:12px;color:#9a9ca6}
+.doc-tools label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.page{display:none;padding:18px 20px 40px}
+.page.on{display:block}
+.fig{margin:0 0 30px}
+.fig>figcaption{display:flex;align-items:baseline;gap:12px;margin:0 0 6px;font-size:13px;color:#ececf1;font-weight:600}
+.fig>figcaption small{font-weight:400;color:#8b8d98;font-size:12px}
+.notes{margin:8px 0 0;padding:10px 14px;border-left:3px solid #3d76b3;background:#15161a;color:#b9bbc4;font-size:12px;max-width:1430px}
+.notes ul{margin:4px 0 0;padding-left:18px}
+.notes li{margin:2px 0}
+.stage{font:13px/1.45 var(--ui);color:var(--text-2);text-align:left}
+.stage.framed{position:relative;display:block;width:max-content;min-width:100%;padding:14px 86px 16px 66px}
+.stage.light{background:var(--bg-app);border-radius:8px}
+.fit{position:relative;display:block;width:100%;max-width:1430px}
+.fit>.stage{transform-origin:top left}
+.cos{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:799;overflow:visible}
+.cos path{fill:none;stroke:#6a9fd8;stroke-width:1;opacity:.85}
+.cos circle{fill:#6a9fd8}
+.co{position:absolute;z-index:900;height:16px;min-width:22px;padding:0 6px;border:2px solid #0f1013;border-radius:11px;background:#3d76b3;color:#fff;font:700 10px/12px var(--ui);text-align:center;white-space:nowrap;cursor:default;user-select:none}
+.co:hover{background:#5b93cf}
+body.noco .co,body.noco .cos{display:none}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:6px;font-size:12px;color:#9a9ca6;max-width:1430px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend b{display:inline-block;min-width:26px;padding:1px 6px;border-radius:9px;background:#3d76b3;color:#fff;font-size:10px;line-height:14px;text-align:center;font-weight:700}
+kbd{font:11px/1 var(--mono);padding:2px 5px;border-radius:4px;border:1px solid var(--border-3);background:var(--bg-input);color:var(--text-2)}
+
+/* ───────── 应用窗口 ───────── */
+.win{position:relative;display:flex;width:1280px;height:800px;overflow:hidden;background:var(--bg-app);border:1px solid var(--border-3);border-radius:8px;box-shadow:var(--shadow-lg);font:13px/1.45 var(--ui);color:var(--text-2)}
+.win.small{height:560px}
+.win ::selection{background:var(--accent);color:#fff}
+
+/* 应用现有组件（数值同 styles.css）*/
+.btn{padding:5px 12px;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-sel);color:var(--text-1);cursor:pointer}
+.btn:hover{background:var(--bg-sel-hover)}
+.btn.primary{background:var(--accent-bg);border-color:var(--accent)}
+.btn.small{padding:2px 8px;font-size:12px}
+.btn-mini{padding:2px 8px;font-size:11px}
+.btn-icon{min-width:26px;padding:3px 5px;border-radius:6px;border:none;background:none;color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.btn-icon:hover{background:var(--bg-hover);color:var(--text-1)}
+.sidebar{width:280px;min-width:280px;display:flex;flex-direction:column;min-height:0;position:relative;background:var(--bg-panel);border-right:1px solid var(--border-1)}
+.sidebar-header{padding:10px 10px 0;border-bottom:1px solid var(--border-2)}
+.sidebar-title-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sb-title{flex:1;min-width:0;margin:0;font-size:14px;color:var(--text-max);letter-spacing:.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.version-text{flex:none;color:var(--text-4);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.scope-chips{display:flex;gap:6px;padding:8px 12px;flex-wrap:wrap}
+.sb-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:12px;border:1px solid var(--border-3);background:var(--bg-panel);color:var(--text-2);font-size:12px;cursor:pointer;white-space:nowrap}
+.sb-chip .n{font-size:10px;color:var(--text-4)}
+.sb-chip.on{background:var(--bg-sel);border-color:var(--accent);color:var(--text-max)}
+.sb-chip-dot{width:6px;height:6px;border-radius:50%;background:var(--dot-gray);flex:none}
+.sb-chip-dot[data-state='connected']{background:var(--ok-dot)}
+.sidebar-actions{display:flex;flex-direction:column;gap:6px;padding:0 10px 8px}
+.sidebar-dir-row{display:flex;gap:6px}
+.dir-icon-btn{width:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-sel);color:var(--text-1);cursor:pointer}
+.dir-icon-btn.primary{background:var(--accent-bg);border-color:var(--accent)}
+.search-input{flex:1;min-width:0;padding:5px 8px;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-input);color:inherit}
+.project-list{list-style:none;margin:0;padding:6px;overflow:hidden;flex:1;min-height:0}
+.project-row{display:flex;flex-direction:column;gap:2px;padding:2px;border-radius:6px}
+.project-row:hover,.project-row.selected{background:var(--bg-hover)}
+.project-node-main{display:flex;align-items:center;gap:4px}
+.tree-caret{min-width:24px;padding:7px 3px;margin:-7px 0;background:none;border:none;color:var(--text-3);cursor:pointer;font-size:11px;line-height:1;text-align:center}
+.project-children{margin:2px 0 4px 22px;padding-left:8px;border-left:1px solid var(--border-soft)}
+.project-main{flex:1;min-width:0;display:flex;align-items:center;gap:4px;padding:4px 6px;background:none;border:none;color:inherit;cursor:pointer;text-align:left}
+.project-name{color:var(--text-1);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.git-badge{display:inline-block;margin-left:6px;padding:0 5px;border-radius:8px;font-size:10px;line-height:16px;background:var(--ok-bg);color:var(--ok);border:1px solid var(--ok-border);flex-shrink:0}
+.server-node{margin-top:6px}
+.server-row{display:flex;align-items:center;gap:4px;min-height:22px;padding:1px 2px}
+.server-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-4);font-size:11px;font-weight:500;letter-spacing:.3px}
+.conn-pill{display:inline-block;padding:0 6px;border-radius:8px;font-size:10px;line-height:15px;flex-shrink:0;border:1px solid transparent}
+.conn-pill[data-state='connected']{color:var(--ok);background:var(--ok-bg);border-color:var(--ok-border)}
+.conn-pill[data-state='offline']{color:var(--text-4);background:var(--bg-sel);border-color:var(--border-3)}
+.server-children{list-style:none;margin:2px 0 4px 14px;padding-left:8px;border-left:1px solid var(--border-soft)}
+.task-rows{list-style:none;margin:0;padding:0}
+.task-row{display:flex;align-items:center;gap:6px;min-height:30px;padding:2px 4px;border-radius:6px}
+.task-row:hover{background:var(--bg-hover)}
+.task-row.active{background:var(--bg-active-row);box-shadow:inset 2px 0 0 var(--accent)}
+.task-main{flex:1;min-width:0;display:flex;align-items:center;gap:4px;padding:4px 6px;background:none;border:none;color:inherit;cursor:pointer;text-align:left}
+.task-name{color:var(--text-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-elapsed{margin-left:6px;font-size:10px;color:var(--text-4);font-variant-numeric:tabular-nums}
+.task-group-header{display:flex;align-items:center;gap:4px;width:100%;padding:2px 4px;background:none;border:none;color:var(--text-4);font-size:11px;cursor:pointer;text-align:left}
+.task-group-count{margin-left:auto;color:var(--text-4);font-size:10px}
+.row-more{min-width:24px;padding:6px 5px;margin:-6px 0;border:none;border-radius:5px;background:transparent;color:var(--text-3);cursor:pointer;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+.task-row:hover .row-more,.project-node-main:hover .row-more,.row-more[aria-expanded='true']{display:inline-flex}
+.row-more:not([aria-expanded='true']){display:none}
+.recent-block{padding:0 10px 6px;border-top:1px solid var(--border-2);flex:none}
+.recent-title{padding:6px 2px 4px;color:var(--text-4);font-size:11px}
+.recent-list{list-style:none;margin:0;padding:0}
+.recent-row{width:100%;display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:6px;background:none;border:none;color:inherit;cursor:pointer;text-align:left}
+.recent-row:hover{background:var(--bg-hover)}
+.recent-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2)}
+.recent-project{max-width:40%;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-4);font-size:10px}
+.status-dot{display:inline-block;width:8px;height:8px;min-width:8px;border-radius:50%;background:var(--dot-gray);flex:none}
+.status-dot[data-visual='idle'],.status-dot[data-visual='stopped']{background:var(--ok-dot);box-shadow:0 0 3px rgba(63,185,80,.45)}
+.status-dot[data-visual='awaiting']{background:var(--dot-await);box-shadow:0 0 4px rgba(248,81,73,.5)}
+.status-dot[data-visual='busy']{width:10px;height:10px;min-width:10px;background:transparent;border:2px solid var(--dot-busy);border-top-color:transparent}
+.tabbar{display:flex;align-items:stretch;flex:none;min-height:34px;background:var(--bg-panel);border-bottom:1px solid var(--border-1);overflow-x:auto}
+.tab{display:flex;align-items:center;gap:7px;padding:0 10px;border-right:1px solid var(--border-2);cursor:pointer;color:var(--text-3);user-select:none;white-space:nowrap}
+.tab.active{background:var(--bg-app);color:var(--text-max);box-shadow:inset 0 2px 0 var(--accent)}
+.tab-name{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab-close{border:none;background:none;color:inherit;cursor:pointer;font-size:15px;line-height:1;padding:4px 6px;border-radius:4px}
+.main-area{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}
+.main-workspace{flex:1;min-height:0;display:flex}
+.terminal-panel{flex:1;min-height:0;position:relative;background:var(--bg-input);padding:4px;overflow:hidden}
+.rail-stack{display:flex;flex-direction:column;align-self:flex-start;margin-top:44px}
+.files-rail-toggle{writing-mode:vertical-lr;padding:10px 4px;background:var(--bg-sel);border:1px solid var(--border-3);border-left:none;color:var(--text-2);cursor:pointer;font-size:12px;letter-spacing:.2em;font-family:var(--ui)}
+.files-rail-toggle:first-child:not(:last-child){border-radius:6px 0 0 0}
+.files-rail-toggle+.files-rail-toggle{border-top:none}
+.files-rail-toggle:last-child:not(:first-child){border-radius:0 0 0 6px}
+.ctx-menu{position:absolute;min-width:200px;padding:4px;border-radius:8px;background:var(--bg-dialog);border:1px solid var(--border-3);box-shadow:var(--shadow-md);z-index:200}
+.ctx-menu-item{display:flex;align-items:center;gap:8px;width:100%;padding:5px 10px;border:none;border-radius:5px;background:none;color:var(--text-2);font-size:12px;text-align:left;cursor:pointer}
+.ctx-menu-item:hover{background:var(--bg-sel);color:var(--text-max)}
+.ctx-menu-item.danger{color:var(--danger-text)}
+.ctx-menu-item.danger:hover{background:var(--danger-bg);color:var(--danger-text-strong)}
+.ctx-sep{height:1px;margin:4px 6px;background:var(--border-2)}
+.ctx-key{margin-left:auto;color:var(--text-4);font-size:12px}
+.diff-status-chip{flex:none;width:14px;text-align:center;font:600 10px var(--mono);border-radius:3px}
+.diff-status-chip[data-status='M'],.diff-status-chip[data-status='R']{color:var(--accent)}
+.diff-status-chip[data-status='A']{color:var(--ok)}
+.diff-status-chip[data-status='U']{color:var(--text-3)}
+.diff-add{color:var(--ok)}.diff-del{color:var(--danger-text)}
+
+/* ───────── 终端样张（用 CSS 画 TUI 块，避免字符画对不齐）───────── */
+.term{flex:1;height:100%;min-height:0;position:relative;padding:8px 10px;overflow:hidden;background:#14151a;color:#d7d7db;font:13px/1.45 var(--mono);white-space:pre;cursor:text;display:flex;flex-direction:column}
+.tline{min-height:19px;white-space:pre;overflow:hidden}
+.tflex{flex:1;min-height:12px}
+.t-dim{color:#7d7f89}.t-grn{color:#6ad08c}.t-ylw{color:#d29922}.t-blu{color:#6a9fd8}.t-pur{color:#b083f0}
+.tbox{flex:none;border:1px solid #5d6470;border-radius:8px;padding:8px 12px 6px;margin-bottom:8px;max-width:680px;min-width:420px}
+.tperm{flex:none;border:1px solid #4a7ab0;border-radius:6px;padding:6px 10px;margin-bottom:8px;max-width:540px;min-width:400px}
+.tcaret{display:inline-block;width:8px;height:15px;margin-left:2px;vertical-align:-2px;background:#d7d7db;animation:blink 1.1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.tcaret,.sd[data-visual='busy'] svg,.awpulse{animation:none!important}}
+
+/* ───────── 改版新增：状态形状（方案 A：12px 圆 + 感叹号）───────── */
+.sd{position:relative;display:inline-block;width:12px;height:12px;min-width:12px;flex:none;color:var(--text-4);vertical-align:-1px}
+.sd svg{width:12px;height:12px;display:block}
+.sd[data-visual='idle'],.sd[data-visual='stopped']{color:var(--ok-dot)}
+.sd[data-visual='idle']::after,.sd[data-visual='stopped']::after{content:'';position:absolute;left:2px;top:2px;width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 3px rgba(63,185,80,.45)}
+.sd[data-visual='busy']{color:var(--dot-busy)}
+.sd[data-visual='busy'] svg{animation:spin .8s linear infinite}
+.sd[data-visual='exited']{color:var(--dot-gray)}
+.sd[data-visual='exited']::after{content:'';position:absolute;left:1px;top:1px;width:10px;height:10px;border-radius:50%;border:2px solid currentColor}
+.sd[data-visual='awaiting']{color:var(--dot-await)}
+@keyframes spin{to{transform:rotate(360deg)}}
+/* 方案 B：实心菱形 / 方案 C：缺口环（容器 data-await='b'|'c' 切换；供 4.27 比选） */
+[data-await='b'] .sd[data-visual='awaiting'] svg,[data-await='c'] .sd[data-visual='awaiting'] svg{display:none}
+[data-await='b'] .sd[data-visual='awaiting']::after{content:'';position:absolute;left:1.5px;top:1.5px;width:9px;height:9px;background:currentColor;transform:rotate(45deg)}
+[data-await='c'] .sd[data-visual='awaiting']::after{content:'';position:absolute;left:0;top:0;width:9px;height:9px;border-radius:50%;border:2px solid currentColor;border-left-color:transparent}
+
+/* ───────── 改版新增：活动栏 ───────── */
+.actbar{width:48px;min-width:48px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0;background:var(--bg-panel);border-right:1px solid var(--border-1)}
+.act{position:relative;width:40px;height:40px;border:none;border-radius:8px;background:none;color:var(--text-3);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.act .i{width:18px;height:18px}
+.act:hover{color:var(--text-max)}
+.act:hover:not(.on){background:var(--bg-hover)}
+.act.on{color:var(--text-max)}
+.act.on::before{content:'';position:absolute;left:-4px;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--accent)}
+.act-badge{position:absolute;top:3px;right:3px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:var(--dot-await);color:#fff;font:600 10px/14px var(--ui);text-align:center}
+.act-spacer{flex:1}
+
+/* ───────── 改版新增：侧栏分区 / 过滤 ───────── */
+.run-block{padding:6px 10px 5px;border-bottom:1px solid var(--border-2);flex:none}
+.run-title{display:flex;align-items:center;gap:6px;padding:2px 2px 4px;color:var(--text-4);font-size:11px}
+.run-row{display:flex;align-items:center;gap:6px;min-height:28px;padding:2px 6px;border-radius:6px;cursor:pointer}
+.run-row:hover{background:var(--bg-hover)}
+.run-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-1)}
+.run-proj{flex:none;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-4);font-size:11px}
+.run-wait{flex:none;color:var(--dot-await);font-size:12px;font-variant-numeric:tabular-nums}
+.filter{display:flex;align-items:center;gap:2px;padding:6px 10px 4px;flex:none}
+.fchip{padding:2px 8px;border-radius:10px;border:1px solid transparent;background:none;color:var(--text-4);font-size:12px;cursor:pointer;white-space:nowrap}
+.fchip:hover{color:var(--text-1);background:var(--bg-hover)}
+.fchip.on{color:var(--text-max);background:var(--bg-sel);border-color:var(--border-3)}
+.fchip .n{margin-left:3px;color:var(--text-4);font-size:11px}
+
+/* ───────── 改版新增：TabBar ───────── */
+.tabs{position:relative;display:flex;align-items:stretch;flex:none;min-height:34px;background:var(--bg-panel);border-bottom:1px solid var(--border-1)}
+.tabs-scroll{display:flex;align-items:stretch;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}
+.tabs-scroll::-webkit-scrollbar{display:none}
+.tabs.tight .tab-proj,.tabs.tight .tab-sep2{display:none}
+.tabx{position:relative;display:flex;align-items:center;gap:7px;flex:0 1 auto;max-width:260px;min-width:92px;padding:0 4px 0 10px;border-right:1px solid var(--border-2);color:var(--text-3);cursor:pointer;user-select:none;white-space:nowrap}
+.tabx:hover{background:var(--bg-hover)}
+.tabx.active{background:var(--bg-app);color:var(--text-max);box-shadow:inset 0 2px 0 var(--accent);flex-shrink:0}
+.tabx.await{background:linear-gradient(to bottom,rgba(248,81,73,.14),rgba(248,81,73,.05))}
+.tabx.await:not(.active){box-shadow:inset 0 2px 0 var(--dot-await)}
+.tab-proj{flex:0 1 auto;min-width:0;max-width:110px;overflow:hidden;text-overflow:ellipsis;color:var(--text-4);font-size:12px}
+.tab-sep2{color:var(--text-4);flex:none}
+.tab-task{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:inherit;max-width:150px}
+.tabx.await .tab-await-label{flex:none;color:var(--dot-await);font-size:12px;font-weight:600}
+.tab-cap{flex:none;display:flex;align-items:center;gap:4px;padding:0 8px 0 6px;border-left:1px solid var(--border-2);background:var(--bg-panel)}
+.cap{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:6px;border:1px solid transparent;background:none;color:var(--text-3);font-size:12px;cursor:pointer;white-space:nowrap}
+.cap:hover{background:var(--bg-hover);color:var(--text-1)}
+.cap.icon{width:24px;padding:0;justify-content:center}
+.cap.on{color:var(--text-max);background:var(--bg-sel);border-color:var(--border-3)}
+.cap.attn{color:var(--dot-await);background:rgba(248,81,73,.13);border-color:rgba(248,81,73,.4);font-weight:600}
+.cap.attn .n{min-width:12px;text-align:center}
+.cap-dot{width:6px;height:6px;border-radius:50%;background:var(--ok-dot);flex:none}
+.cap-sep{width:1px;height:16px;background:var(--border-2);flex:none}
+.awpulse{position:absolute;left:0;right:0;top:0;height:2px;background:var(--dot-await);animation:awp 1.6s ease-in-out infinite}
+@keyframes awp{0%,100%{opacity:.45}50%{opacity:1}}
+
+/* ───────── 改版新增：右侧面板 ───────── */
+.work{flex:1;min-width:0;min-height:0;display:flex;position:relative}
+.rpanel{flex:none;width:360px;min-width:280px;max-width:560px;display:flex;flex-direction:column;min-height:0;background:var(--bg-panel);border-left:1px solid var(--border-1)}
+.rp-tabs{display:flex;align-items:center;gap:2px;height:34px;padding:0 6px;border-bottom:1px solid var(--border-2)}
+.rp-tab{padding:4px 10px;border:none;border-radius:6px;background:none;color:var(--text-3);font-size:12px;cursor:pointer}
+.rp-tab:hover{color:var(--text-1)}
+.rp-tab.on{color:var(--text-max);background:var(--bg-sel)}
+.rp-tab .n{margin-left:4px;color:var(--text-4);font-size:11px}
+.rp-body{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.rp-toolbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--border-2);color:var(--text-3);font-size:12px;flex:none}
+.rp-toolbar .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;color:var(--text-2)}
+.rp-sel{display:flex;align-items:center;gap:8px;margin:8px 10px 6px;padding:4px 8px;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-input);color:var(--text-1);font:12px var(--mono);cursor:pointer;flex:none}
+.rp-sel .path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-scroll{flex:1;min-height:0;overflow:auto;scrollbar-width:none}
+.dl{font:12px/1.55 var(--mono);padding-bottom:8px;width:max-content;min-width:100%}
+.dl .ln{display:flex;min-width:max-content}
+.dl .no{flex:none;width:28px;padding-right:6px;text-align:right;color:var(--text-4);user-select:none}
+.dl .sg{flex:none;width:12px;text-align:center;user-select:none}
+.dl .tx{flex:none;padding-right:12px;white-space:pre}
+.dl .ln.add{background:rgba(63,185,80,.13)}.dl .ln.add .sg{color:var(--ok)}
+.dl .ln.del{background:rgba(248,81,73,.12)}.dl .ln.del .sg{color:var(--dot-await)}
+.dl .hd{display:block;padding:2px 8px;color:var(--accent);background:var(--bg-sel);font-size:11px}
+.rp-foot{flex:none;padding:8px 10px;border-top:1px solid var(--border-2);display:flex;gap:8px}
+.kv{display:grid;grid-template-columns:72px 1fr;gap:7px 10px;padding:10px 12px;font-size:12px;margin:0}
+.kv dt{color:var(--text-4)}.kv dd{margin:0;color:var(--text-1);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:6px}
+.empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:28px 18px;color:var(--text-4);text-align:center;font-size:12px}
+.empty .i{width:24px;height:24px;stroke-width:1.5;color:var(--text-4)}
+.empty b{color:var(--text-2);font-weight:600;font-size:13px}
+.empty .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px}
+.inline-error{color:var(--danger-text);font-size:12px}
+
+/* ───────── 改版新增：待处理收件箱 / 命令面板 / 快捷键一览 ───────── */
+.pop{position:absolute;top:38px;right:96px;z-index:150;width:400px;max-height:440px;display:flex;flex-direction:column;border-radius:8px;background:var(--bg-dialog);border:1px solid var(--border-3);box-shadow:var(--shadow-lg);overflow:hidden}
+.pop-head{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border-2);color:var(--text-max);font-weight:600}
+.pop-head .muted{margin:0 0 0 auto;font-weight:400;font-size:12px}
+.pop-list{list-style:none;margin:0;padding:4px;overflow:auto}
+.pop-row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;cursor:pointer}
+.pop-row:hover,.pop-row.sel{background:var(--bg-sel)}
+.pop-main{flex:1;min-width:0}
+.pop-name{display:block;color:var(--text-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pop-name .pp{color:var(--text-4);font-size:12px}
+.pop-q{display:block;color:var(--text-3);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pop-wait{flex:none;color:var(--dot-await);font-size:12px;font-variant-numeric:tabular-nums}
+.pop-foot{display:flex;gap:14px;padding:6px 12px;border-top:1px solid var(--border-2);color:var(--text-4);font-size:12px;flex:none}
+.scrim{position:absolute;inset:0;z-index:200;background:var(--overlay)}
+.cpal{position:absolute;left:50%;top:11vh;z-index:210;width:620px;max-height:440px;transform:translateX(-50%);display:flex;flex-direction:column;border-radius:10px;background:var(--bg-dialog);border:1px solid var(--border-3);box-shadow:var(--shadow-lg);overflow:hidden}
+.cpal-input{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--border-2);color:var(--text-3)}
+.cpal-input .q{flex:1;color:var(--text-max);font-size:14px;outline:none}
+.cpal-input .caret{display:inline-block;width:1px;height:16px;margin-left:-1px;background:var(--text-max);vertical-align:-3px}
+.cpal-list{list-style:none;margin:0;padding:4px;overflow:auto}
+.cpal-group{padding:6px 10px 2px;color:var(--text-4);font-size:11px}
+.cpal-item{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;color:var(--text-2);cursor:pointer}
+.cpal-item .path{flex:1;min-width:0;color:var(--text-4);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cpal-item .hint{flex:none;color:var(--text-4);font-size:12px}
+.cpal-item.sel{background:var(--bg-sel);color:var(--text-max)}
+.cpal-item.sel .hint{color:var(--text-3)}
+.cpal-foot{display:flex;gap:16px;padding:6px 12px;border-top:1px solid var(--border-2);color:var(--text-4);font-size:12px}
+.modal{position:absolute;left:50%;top:50%;z-index:220;width:660px;max-height:80%;transform:translate(-50%,-50%);display:flex;flex-direction:column;border-radius:10px;background:var(--bg-dialog);border:1px solid var(--border-3);box-shadow:var(--shadow-lg)}
+.modal-h{display:flex;align-items:center;gap:8px;padding:12px 14px 8px;color:var(--text-max);font-weight:600}
+.modal-h .btn-icon{margin-left:auto}
+.modal-b{padding:0 14px 14px;overflow:auto}
+.keys{width:100%;border-collapse:collapse;font-size:12px}
+.keys th{text-align:left;padding:6px 8px;color:var(--text-4);font-weight:500;border-bottom:1px solid var(--border-2)}
+.keys td{padding:5px 8px;border-bottom:1px solid var(--border-soft);color:var(--text-2);vertical-align:middle}
+.keys td:first-child{white-space:nowrap}
+.keys tr.new td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+.keys .tag{display:inline-block;padding:0 6px;border-radius:8px;font-size:12px;line-height:16px;border:1px solid var(--border-3);color:var(--text-3)}
+.keys .tag.y{color:var(--ok);border-color:var(--ok-border);background:var(--ok-bg)}
+.keys .tag.n{color:var(--warn-text);border-color:var(--warn-border);background:var(--warn-bg)}
+
+/* ───────── 页外样张：系统通知 / 托盘提示 / 比选条 ───────── */
+.samples{display:flex;flex-wrap:wrap;gap:18px;margin-top:4px}
+.sample>h4{margin:0 0 6px;font-size:12px;font-weight:600;color:#9a9ca6}
+.ost{display:flex;gap:10px;padding:14px 16px;border-radius:8px;background:#1c1c1c;border:1px solid #3a3a3a;box-shadow:0 10px 30px rgba(0,0,0,.5);color:#ececf1;width:344px}
+.ost .ico{flex:none;width:24px;height:24px;border-radius:5px;background:#2f5f8f;display:flex;align-items:center;justify-content:center;color:#fff}
+.ost .bn{color:#9a9ca6;font-size:12px}
+.ost .tt{font-weight:600;font-size:13px}
+.ost .bd{color:#c8c8cf;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ost .bd .op{display:inline-block;margin-left:8px;padding:0 6px;border-radius:4px;border:1px solid #3a3a3a;color:#9a9ca6;font-size:12px}
+.tip{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;background:#1c1c1c;border:1px solid #3a3a3a;color:#ececf1;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.4)}
+.opts{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px;max-width:1430px}
+.opt{flex:none;min-width:200px;padding:8px 12px;border-radius:8px;border:1px solid #33353d;background:#15161a;color:#b9bbc4;font-size:12px;cursor:pointer}
+.opt.on{border-color:#3d76b3;background:#182535;color:#ececf1}
+.opt .sw{display:inline-flex;align-items:center;gap:8px;margin-right:8px;color:#ececf1}
+.swatch{display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--bg-panel);border:1px solid var(--border-3);border-radius:8px}
+.swatch span{display:inline-flex;align-items:center;gap:6px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></symbol>
+  <symbol id="i-columns" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-resume" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol>
+  <symbol id="i-git" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M7 16h10"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></symbol>
+</svg>
+
+<header class="doc-head">
+  <h1>SSH Workbench · 工作台壳层改版</h1>
+  <span class="sub">效果图 v1 · 2026-11-29 · 配套《需求确认单_工作台壳层改版.md》· 示例数据均为占位</span>
+  <nav class="doc-tabs" id="docTabs"></nav>
+  <div class="doc-tools">
+    <label><input type="checkbox" id="tglCo" checked> 标注编号</label>
+    <label><input type="checkbox" id="tglTheme"> 浅色主题</label>
+    <span id="docStats"></span>
+  </div>
+</header>
+<main id="pages"></main>
+<script>
+(function(){
+'use strict';
+/* ===== 标注 → 确认单条目（编号与《需求确认单_工作台壳层改版.md》一致）===== */
+const ITEMS={
+  actbar:{id:'4.1',t:'活动栏常驻：项目、SSH（上）+ 设置（下）'},
+  actbadge:{id:'4.6',t:'折叠时「项目」图标带待处理角标'},
+  capattn:{id:'1.12',t:'待处理入口：TabBar 右端胶囊'},
+  pop:{id:'1.12',t:'收件箱下拉浮层'},
+  popkind:{id:'1.8',t:'条目只含任务、项目、事件种类、等待时长（不含问题原文）'},
+  popwait:{id:'1.5',t:'「已等待」从裁决时刻起算'},
+  popgo:{id:'1.26',t:'点击落点：切到该任务并聚焦'},
+  popphone:{id:'1.9',t:'「等手机」挂起条目：主操作「回电脑处理」'},
+  toast:{id:'1.23',t:'通知正文：任务名、项目、事件种类'},
+  toastwhen:{id:'1.21',t:'仅当窗口有焦点且该任务在前台才静默'},
+  traytip:{id:'1.32',t:'托盘提示与两态角标'},
+  cpal:{id:'2.6',t:'触发键 Ctrl+K（实测冲突则退 Ctrl+Shift+P）'},
+  cpalscope:{id:'2.7',t:'范围：跳转 + 无副作用的打开类命令'},
+  cpalcmd:{id:'2.7',t:'命令项'},
+  keysnew:{id:'2.1',t:'终端聚焦时仍生效的白名单键'},
+  keysterm:{id:'2.1',t:'表外键维持「终端聚焦时不劫持」'},
+  tabtwo:{id:'3.1',t:'单行两级标题；同项目连续 tab 仅首个显示项目名'},
+  tabaw:{id:'3.2',t:'待答复 tab：形状 + 文字 + 顶部红条'},
+  capgit:{id:'3.3',t:'Git 入口迁入胶囊区'},
+  cappanel:{id:'3.3',t:'右侧面板开关'},
+  capconn:{id:'3.3',t:'连接状态'},
+  rptabs:{id:'3.9',t:'面板标签：改动 / 详情'},
+  rpdiff:{id:'3.10',t:'「改动」跟随前台任务'},
+  rpfile:{id:'3.14',t:'未跟踪新文件以空文件为基线显示全文'},
+  rpgit:{id:'3.16',t:'Git 工作台在前台时自动隐藏面板'},
+  rpdetail:{id:'3.18',t:'「详情」只放现成数据'},
+  rpempty:{id:'3.15',t:'空态与错误态四态分开'},
+  split:{id:'3.20',t:'终端分屏：二期候选（本期不做）'},
+  collapsed:{id:'4.5',t:'Ctrl+B 折叠为仅活动栏'},
+  sshview:{id:'4.3',t:'点「SSH」整体切到 SSH 视图（侧栏与主区联动）'},
+  runblock:{id:'4.7',t:'「进行中」置顶区：全部运行中任务'},
+  recent:{id:'4.7',t:'「最近」只列非运行中任务'},
+  runmore:{id:'4.10',t:'超过 8 行显示「还有 N 个运行中」'},
+  fchip:{id:'4.11',t:'状态过滤：全部 / 运行中 / 待处理 / 已停止'},
+  older:{id:'4.14',t:'「更早」默认折叠'},
+  ctx:{id:'4.20',t:'任务行右键与 ⋯ 菜单同源'},
+  ctxopen:{id:'4.20',t:'新增「打开 / 切换到此任务」'},
+  ctxssh:{id:'4.20',t:'远程任务：「在 SSH 终端中打开（任务目录）」'},
+  ctxskip:{id:'4.24',t:'开启「跳过权限确认」二次确认'},
+  ctxdel:{id:'4.22',t:'危险项置于分隔线下方，不预选'},
+  ctxproj:{id:'4.21',t:'项目行右键与 ⋯ 菜单同源'},
+  sd:{id:'4.27',t:'待答复形状：12px 圆 + 感叹号'},
+  empty:{id:'6.7',t:'零任务引导卡'}
+};
+const ORDER=Object.keys(ITEMS);
+
+/* ===== 小工具 ===== */
+const I=(id,cls)=>`<svg class="i${cls?' '+cls:''}" aria-hidden="true"><use href="#${id}"/></svg>`;
+const AW='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor"/><rect x="11" y="6" width="2" height="8" rx="1" fill="#fff"/><circle cx="12" cy="17" r="1.3" fill="#fff"/></svg>';
+const BZ='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="3.6" stroke-dasharray="34 16"/></svg>';
+const TITLE={idle:'空闲就绪',stopped:'已停止（可恢复）',awaiting:'等待答复',busy:'正在执行',exited:'已退出'};
+const SD=(v,a)=>`<span class="sd" data-visual="${v}" title="${TITLE[v]||''}"${a?` data-anchor="${a}"`:''}>${v==='awaiting'?AW:v==='busy'?BZ:''}</span>`;
+const DOT=v=>`<span class="status-dot" data-visual="${v}"></span>`;
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const tl=(cls,html)=>`<div class="tline${cls?' '+cls:''}">${html}</div>`;
+
+/* 锚点开关：每页构建前设置 A，只有相关页面才带 data-anchor（标注只出现在讲它的那一页） */
+let A={};
+const an=k=>(A[k]?` data-anchor="${A[k]}"`:'');
+
+/* ===== 终端样张（CSS 画 TUI 块）===== */
+function tuiIdle(){return tl('',`<span class="t-blu">●</span> <span class="t-ylw">登录页改造</span>`)+`<div class="tflex"></div>`+tl('t-dim','&nbsp;&nbsp;⎿&nbsp; Done (42 tools · 38s)')+`<div class="tflex"></div><div class="tflex"></div><div class="tbox">`+tl('',`<span class="t-grn">›</span> 把「记住我」改成默认勾选，并补一条无障碍标签<span class="tcaret"></span>`)+`<div class="tline" style="height:20px"></div>`+tl('t-dim','&nbsp;&nbsp;? for shortcuts')+`</div>`;}
+function tuiAsk(){return tl('',`<span class="t-pur">●</span> <span class="t-ylw">核对接口</span>`)+`<div class="tline" style="height:8px"></div>`+tl('t-dim','&nbsp;&nbsp;⎿&nbsp; Read&nbsp; src/api/client.ts')+tl('t-dim','&nbsp;&nbsp;⎿&nbsp; Read&nbsp; docs/api.md')+`<div class="tflex"></div><div class="tflex"></div><div class="tperm">`+tl('t-blu','Bash(npm run test:api)')+tl('','Do you want to proceed?')+tl('t-grn','❯ 1. Yes')+tl('t-dim','&nbsp;&nbsp;2. Yes, and don\'t ask again for npm run commands')+tl('t-dim','&nbsp;&nbsp;3. No, and tell Claude what to do differently')+`</div>`;}
+
+/* ===== 侧栏 ===== */
+function head(){return `<div class="sidebar-header"><div class="sidebar-title-row"><h1 class="sb-title">SSH Workbench</h1><span class="version-text">v2.3.0</span><button class="btn-icon" title="设置">${I('i-settings')}</button></div></div>`;}
+function scopes(){return `<div class="scope-chips"><button class="sb-chip on">全部 <span class="n">8</span></button><button class="sb-chip">本机 <span class="n">4</span></button><button class="sb-chip"><span class="sb-chip-dot" data-state="connected"></span>VM-Dev <span class="n">4</span></button></div>`;}
+function searchRow(line){return `<div class="sidebar-actions"><div class="sidebar-dir-row"><button class="dir-icon-btn" title="打开目录">${line?I('i-folder'):'📁'}</button><input class="search-input" placeholder="搜索（当前域内）…" aria-label="搜索"></div></div>`;}
+function running(){return `<div class="run-block"${an('run')}><div class="run-title">进行中 <span class="n">${A.more?9:4}</span></div>
+<div class="run-row">${SD('awaiting',A.sd?'sd':'')}<span class="run-name">接口联调</span><span class="run-proj">claude-workbench</span><span class="run-wait">等 3 分</span></div>
+<div class="run-row">${SD('awaiting')}<span class="run-name">核对接口</span><span class="run-proj">docs</span><span class="run-wait">等 40 秒</span></div>
+<div class="run-row">${SD('awaiting')}<span class="run-name">部署脚本核对</span><span class="run-proj">infra-tf</span><span class="run-wait">等 12 分</span></div>
+${A.more?`<div class="run-row" style="color:var(--text-4);font-size:12px;justify-content:center" data-anchor="runmore">还有 6 个运行中 ›</div>`:''}
+</div>`;}
+function filters(){return `<div class="filter" role="tablist" aria-label="状态过滤"${an('filter')}><button class="fchip on">全部 <span class="n">8</span></button><button class="fchip">运行中 <span class="n">${A.more?9:4}</span></button><button class="fchip">待处理 <span class="n">3</span></button><button class="fchip">已停止 <span class="n">${A.more?9:4}</span></button></div>`;}
+function taskRow(name,st,o){o=o||{};return `<li class="task-row${o.active?' active':''}"${o.anchor?` data-anchor="${o.anchor}"`:''}>${o.dot?DOT(st):SD(st)}<button class="task-main"><span class="task-name">${name}</span>${o.eta?`<span class="task-elapsed">${o.eta}</span>`:''}</button>${o.wait?`<span class="run-wait">${o.wait}</span>`:''}<button class="row-more" title="任务操作" aria-label="任务操作">⋯</button></li>`;}
+function projRow(name,tasks,o){o=o||{};return `<li class="project-row${o.sel?' selected':''}"${o.anchor?` data-anchor="${o.anchor}"`:''}><div class="project-node-main"><button class="tree-caret" aria-label="折叠">${o.open?'▾':'▸'}</button><button class="project-main"><span class="project-name">${name}</span>${o.git?'<span class="git-badge">git</span>':''}</button><button class="row-more" title="项目操作" aria-label="项目操作">⋯</button></div>${o.open?`<div class="project-children"><ul class="task-rows">${tasks}</ul></div>`:''}</li>`;}
+function tree(after){return `<ul class="project-list">
+${projRow('claude-workbench',taskRow('登录页改造','idle',{active:true,eta:'42m',dot:!after})+taskRow('接口联调','awaiting',{wait:after?'等 3 分':'',dot:!after})+taskRow('旧文档清理','stopped',{dot:!after})+`<li><button class="task-group-header"${A.older?' data-anchor="older"':''}><span>${after?'▸':'▾'}</span>${after?'更早':'近 7 天'} <span class="task-group-count">${after?'12':'3'}</span></button></li>`,{open:true,git:true,sel:true})}
+${projRow('blog-hexo','',{open:false})}
+<li class="server-node"><div class="server-row"><button class="tree-caret">▾</button><span class="server-name">VM-Dev</span><span class="conn-pill" data-state="connected">已连接</span><button class="row-more">⋯</button></div>
+<ul class="server-children">${projRow('docs',taskRow('核对接口','awaiting',{wait:after?'等 40 秒':'',dot:!after})+taskRow('写部署手册','busy',{eta:'12m',dot:!after})+taskRow('接口评审','stopped',{dot:!after}),{open:true,anchor:A.ctxProj?'ctxproj':''})}${projRow('infra-tf',taskRow('部署脚本核对','awaiting',{wait:after?'等 12 分':'',dot:!after,anchor:A.ctxRow?'ctx':''}),{open:true})}</ul></li>
+</ul>`;}
+function recent(after){const rows=after
+ ?[['接口评审','docs','stopped'],['登录态过期处理','docs','stopped'],['旧接口清理','legacy-app','exited']]
+ :[['登录页改造','claude-workbench','idle'],['接口联调','claude-workbench','awaiting'],['核对接口','docs','awaiting'],['写部署手册','docs','busy'],['旧文档清理','claude-workbench','stopped']];
+ return `<div class="recent-block"${an('recent')}><div class="recent-title">最近</div><ul class="recent-list">${rows.map(r=>`<li><button class="recent-row">${after?SD(r[2]):DOT(r[2])}<span class="recent-name">${r[0]}</span><span class="recent-project">${r[1]}</span></button></li>`).join('')}</ul></div>`;}
+function sidebarBefore(){return `<aside class="sidebar">${head()}${scopes()}${searchRow(false)}${tree(false)}${recent(false)}</aside>`;}
+function sidebarAfter(){return `<aside class="sidebar">${head()}${scopes()}${searchRow(true)}${running()}${filters()}${tree(true)}${recent(true)}</aside>`;}
+function sshSidebar(){return `<aside class="sidebar">${head()}
+<div class="sidebar-actions" style="padding-top:8px"><div class="sidebar-dir-row"><button class="dir-icon-btn" title="打开目录">${I('i-server')}</button><input class="search-input" placeholder="过滤服务器…" aria-label="过滤服务器"></div></div>
+<ul class="project-list" style="overflow:hidden">
+<li class="server-node" style="margin-top:0"><div class="server-row" style="background:var(--bg-sel);box-shadow:inset 2px 0 0 var(--accent);border-radius:6px;padding:3px 6px"><span class="server-name" style="color:var(--text-1);font-size:13px">VM-Dev</span><span class="conn-pill" data-state="connected">已连接</span><button class="row-more" aria-expanded="true">⋯</button></div></li>
+<li class="server-node"><div class="server-row" style="padding:3px 6px"><span class="server-name" style="font-size:13px;color:var(--text-2)">跳板机-测试</span><span class="conn-pill" data-state="offline">离线</span></div></li>
+<li class="server-node"><div class="server-row" style="padding:3px 6px"><span class="server-name" style="font-size:13px;color:var(--text-2)">备份机</span><span class="conn-pill" data-state="offline">离线</span></div></li>
+</ul></aside>`;}
+function actbar(view,key,badgeKey){return `<nav class="actbar"${key?` data-anchor="${key}"`:''} aria-label="活动栏">
+${view==='ssh'?'':`<button class="act on" title="项目">${I('i-folder')}<span class="act-badge"${badgeKey?` data-anchor="${badgeKey}"`:''}>3</span></button>`}
+<button class="act${view==='ssh'?' on':''}" title="SSH">${I('i-terminal')}</button>
+<div class="act-spacer"></div><button class="act" title="设置">${I('i-settings')}</button></nav>`;}
+
+/* ===== TabBar ===== */
+const TABS=[{p:'claude-workbench',t:'登录页改造',s:'idle',a:1},{p:'claude-workbench',t:'接口联调',w:1},{p:'docs',t:'核对接口',w:1},{p:'docs',t:'写部署手册',s:'busy'}];
+function tabsAfter(o){o=o||{};let prev=null;
+ const tabs=TABS.map((x,i)=>{const show=x.p!==prev;prev=x.p;const st=x.w?'awaiting':x.s;const k=i===0?A.k1:(i===1?A.k2:'');
+  return `<div class="tabx${x.a?' active':''}${x.w?' await':''}" role="tab"${k?` data-anchor="${k}"`:''}>${x.w?'<span class="awpulse"></span>':''}${SD(st)}${show?`<span class="tab-proj">${x.p}</span><span class="tab-sep2">›</span>`:''}<span class="tab-task">${x.t}</span>${x.w?'<span class="tab-await-label">待答复</span>':''}<button class="tab-close" title="关闭 tab">×</button></div>`;}).join('');
+ return `<div class="tabs"><div class="tabs-scroll" role="tablist">${tabs}</div><div class="tab-cap">
+<button class="cap" title="Git 工作台（当前任务所在项目）"${an('git')}>${I('i-git','sm')}Git</button>
+<button class="cap icon${o.panel===false?'':' on'}" title="右侧面板（Ctrl+Shift+J）"${an('panelBtn')}>${I('i-panel')}</button>
+<span class="cap-sep"></span>
+<span class="cap" title="当前作用域连接状态"${an('conn')}><span class="cap-dot"></span>VM-Dev</span>
+<button class="cap attn" title="3 个任务待答复"${an('attn')}>${I('i-alert','sm')}<span class="n">3</span>&nbsp;待处理</button>
+</div></div>`;}
+function tabOld(name,st,active){return `<div class="tab${active?' active':''}">${DOT(st)}<span class="tab-name">${name}</span><button class="tab-close">×</button></div>`;}
+function tabsBefore(){return `<div class="tabbar">${tabOld('claude-workbench-登录页改造','idle',true)}${tabOld('claude-workbench-接口联调','awaiting')}${tabOld('docs-核对接口','awaiting')}${tabOld('docs-写部署手册','busy')}</div>`;}
+
+/* ===== 主区 / 右侧面板 ===== */
+const DIFF=
+`<span class="hd">@@ -0,0 +1,5 @@（新文件，以空文件为基线）</span>
+`+
+`<span class="ln add"><span class="no"></span><span class="no">1</span><span class="sg">+</span><span class="tx">export function RememberMe() {</span></span>
+`+
+`<span class="ln add"><span class="no"></span><span class="no">2</span><span class="sg">+</span><span class="tx">  const [on, setOn] = useState(true)</span></span>
+`+
+`<span class="ln add"><span class="no"></span><span class="no">3</span><span class="sg">+</span><span class="tx">  const id = useId()</span></span>
+`+
+`<span class="ln add"><span class="no"></span><span class="no">4</span><span class="sg">+</span><span class="tx">  return &lt;label htmlFor={id}&gt;</span></span>
+`+
+`<span class="ln add"><span class="no"></span><span class="no">5</span><span class="sg">+</span><span class="tx">    记住我&lt;/label&gt;</span></span>`;
+/* 面板锚点：A.panel='all' 全部；'tabs' 只标标签与跟随；未设则不标 */
+const pa=k=>(A.panel==='all'||(A.panel==='tabs'&&(k==='rptabs'||k==='rpdiff')))?` data-anchor="${k}"`:'';
+function rpDiff(){return `<div class="rp-body"><div class="rp-toolbar"${pa('rpdiff')}><span class="diff-status-chip" data-status="U">U</span><span class="mono">登录页改造 · main</span><span class="muted" style="margin:0;font-size:11px">5 个文件</span><button class="btn-icon" title="刷新">${I('i-resume','sm')}</button></div>
+<div class="rp-sel"${pa('rpfile')} title="选择文件"><span class="diff-status-chip" data-status="U">U</span><span class="path">src/renderer/src/Login.tsx（新文件）</span><span style="font-size:10px"><span class="diff-add">+38</span></span>${I('i-down','sm')}</div>
+<div class="rp-scroll"><div class="dl">${DIFF}</div></div>
+<div class="rp-foot"><button class="btn small"${pa('rpgit')}>${I('i-git','sm')}在 Git 工作台中打开</button></div></div>`;};
+function rpInfo(){return `<div class="rp-body"><dl class="kv"${pa('rpdetail')}>
+<dt>状态</dt><dd>${SD('idle')} 空闲就绪</dd>
+<dt>运行位置</dt><dd>本机</dd>
+<dt>工作目录</dt><dd class="mono" title="占位路径">…\\work\\claude-workbench</dd>
+<dt>分支</dt><dd>${I('i-branch','sm')} main（共享目录）</dd>
+<dt>模型服务</dt><dd>${I('i-cpu','sm')} 示例服务 · 示例模型</dd>
+<dt>权限</dt><dd>逐次确认</dd>
+<dt>会话 ID</dt><dd class="mono">a1b2c3d4-e5f6-… <button class="btn-mini">${I('i-copy','sm')}</button></dd></dl>
+<div style="padding:6px 12px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn small">${I('i-terminal','sm')}SSH 终端</button><button class="btn small">${I('i-git','sm')}Git 工作台</button></div>
+<p class="muted" style="padding:0 12px">上下文占用与 token 用量不在本期。</p></div>`;}
+function rpEmpty(kind){const map={offline:['i-server','远程连接已断开','重新连接后显示该任务的改动。',true],fail:['i-warn','git 执行失败','占位错误首行：not a git repository',true],nogit:['i-warn','当前任务不在 git 仓库内','该任务的工作目录未初始化 git，没有可显示的改动。',false]};
+ const m=map[kind]||['i-folder','还没有打开任务','从左侧选一个任务，这里显示它的改动。',false];
+ return `<div class="rp-body"><div class="rp-toolbar"><span class="mono">—</span></div><div class="empty"${pa('rpempty')}>${I(m[0])}<b>${m[1]}</b><span>${m[2]}</span>${m[3]?'<span class="acts"><button class="btn small primary">重试</button></span>':''}</div></div>`;}
+function rightPanel(tab){return `<aside class="rpanel" aria-label="右侧面板"><div class="rp-tabs"${pa('rptabs')} role="tablist"><button class="rp-tab${tab!=='info'?' on':''}" role="tab">改动 <span class="n">5</span></button><button class="rp-tab${tab!=='info'?' on':''}" role="tab">详情</button><span style="flex:1"></span><button class="btn-icon" title="关闭面板（Ctrl+Shift+J）">${I('i-x')}</button></div>${tab==='info'?rpInfo():tab==='diff'?rpDiff():rpEmpty(tab)}</aside>`;}
+function winAfter(o){o=o||{};return `<div class="win${o.small?' small':''}">${actbar('proj',A.act,A.badge)}${sidebarAfter()}<div class="main-area">${tabsAfter(o)}<div class="work"><div class="terminal-panel" style="padding:0"><div class="term"${A.term?` data-anchor="${A.term}"`:''}>${o.term||tuiIdle()}</div></div>${o.panel===false?'':rightPanel(o.panel||'diff')}</div>${o.overlay||''}</div></div>`;}
+function winBefore(){return `<div class="win">${sidebarBefore()}<div class="main-area">${tabsBefore()}<div class="main-workspace"><div class="terminal-panel" style="padding:0"><div class="term">${tuiIdle()}</div></div><div class="rail-stack"><button class="files-rail-toggle">SSH 终端</button><button class="files-rail-toggle">Git</button></div></div></div></div>`;}
+function fit(inner){return `<div class="fit"><div class="stage framed">${inner}</div></div>`;}
+
+/* ===== 叠层 ===== */
+function inbox(){return `<div class="pop" role="dialog" aria-label="待处理" data-anchor="pop">
+<div class="pop-head">${I('i-alert')}待处理 <span class="muted">3 个任务等你答复</span></div>
+<ul class="pop-list">
+<li class="pop-row sel" data-anchor="popgo">${SD('awaiting')}<span class="pop-main"><span class="pop-name">接口联调 <span class="pp">· claude-workbench</span></span><span class="pop-q" data-anchor="popkind">权限确认</span></span><span class="pop-wait" data-anchor="popwait">已等 3 分</span><button class="btn small">前往</button></li>
+<li class="pop-row">${SD('awaiting')}<span class="pop-main"><span class="pop-name">核对接口 <span class="pp">· docs</span></span><span class="pop-q">提问或计划 · 2 个问题</span></span><span class="pop-wait">已等 40 秒</span><button class="btn small">前往</button></li>
+<li class="pop-row" data-anchor="popphone">${SD('awaiting')}<span class="pop-main"><span class="pop-name">部署脚本核对 <span class="pp">· infra-tf</span></span><span class="pop-q">${I('i-phone','sm')} 等手机 · 权限确认</span></span><span class="pop-wait">已等 12 分</span><button class="btn small primary">回电脑处理</button></li>
+</ul>
+<div class="pop-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 前往</span><span><kbd>Esc</kbd> 关闭</span></div></div>`;}
+function palette(){return `<div class="scrim"></div><div class="cpal" role="dialog" aria-label="命令面板" data-anchor="cpal">
+<div class="cpal-input">${I('i-search')}<span class="q">登录</span><span class="caret"></span><kbd>Esc</kbd></div>
+<ul class="cpal-list" data-anchor="cpalscope">
+<li class="cpal-group">任务</li>
+<li class="cpal-item sel">${SD('idle')}登录页改造<span class="path">claude-workbench</span><span class="hint">Enter</span></li>
+<li class="cpal-item">${SD('stopped')}登录态过期处理<span class="path">docs</span><span class="hint">Enter</span></li>
+<li class="cpal-group">项目</li>
+<li class="cpal-item">${I('i-folder')}login-service<span class="path">本机 · 占位路径</span><span class="hint">打开</span></li>
+<li class="cpal-group">命令</li>
+<li class="cpal-item" data-anchor="cpalcmd">${I('i-panel')}右侧面板 开合<span class="path">显示当前任务的改动</span><span class="hint"><kbd>Ctrl+Shift+J</kbd></span></li>
+<li class="cpal-item">${I('i-git')}打开 Git 工作台<span class="path">当前任务所在项目</span><span class="hint"><kbd>Ctrl+Shift+D</kbd></span></li>
+</ul>
+<div class="cpal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 执行</span><span>输入 <kbd>&gt;</kbd> 只看命令</span><span style="margin-left:auto">5 条结果</span></div></div>`;}
+function keys(){return `<div class="scrim"></div><div class="modal" role="dialog" aria-label="快捷键一览">
+<div class="modal-h">${I('i-keyboard')}快捷键一览<button class="btn-icon" title="关闭">${I('i-x')}</button></div>
+<div class="modal-b"><table class="keys"><thead><tr><th style="width:40%" data-anchor="keysnew">快捷键</th><th>功能</th><th style="width:32%">终端聚焦时</th></tr></thead><tbody>
+<tr class="new"><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>命令面板</td><td><span class="tag y">生效</span> <span class="tag">候选键位，实测冲突退 Ctrl+Shift+P</span></td></tr>
+<tr class="new"><td><kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>下一个 / 上一个 tab</td><td><span class="tag y">生效</span></td></tr>
+<tr class="new"><td><kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>9</kbd></td><td>跳到第 N 个 tab</td><td><span class="tag y">生效</span> <span class="tag">需实测</span></td></tr>
+<tr class="new"><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd></td><td>右侧面板开合</td><td><span class="tag y">生效</span></td></tr>
+<tr class="new"><td><kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>快捷键一览</td><td><span class="tag y">生效</span></td></tr>
+<tr><td data-anchor="keysterm"><kbd>Ctrl</kbd>+<kbd>N</kbd> / <kbd>F</kbd> / <kbd>B</kbd></td><td>新建任务 / 聚焦搜索 / 折叠侧栏</td><td><span class="tag n">不劫持</span> 现状不变</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> / <kbd>S</kbd></td><td>Git 工作台 / SSH 视图</td><td><span class="tag n">不劫持</span> 另有常驻入口</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>终端内搜索</td><td><span class="tag">终端内功能</span></td></tr>
+</tbody></table></div></div>`;}
+function ctxMenu(x,y,items){return `<div class="ctx-menu" style="left:${x}px;top:${y}px" role="menu">${items.map(it=>it==='-'?'<div class="ctx-sep"></div>':`<button class="ctx-menu-item${it.danger?' danger':''}"${it.a?` data-anchor="${it.a}"`:''}>${it.icon?I(it.icon,'sm'):'<span style="width:14px;flex:none"></span>'}${esc(it.label)}${it.key?`<span class="ctx-key">${it.key}</span>`:''}</button>`).join('')}</div>`;}
+const CTX_TASK=[{label:'打开 / 切换到此任务',icon:'i-terminal',a:'ctxopen'},{label:'停止',icon:'i-stop',key:'停止后可恢复'},{label:'重命名',icon:'i-pencil'},{label:'模型服务…',icon:'i-cpu'},{label:'跳过权限确认：关',icon:'i-warn',a:'ctxskip'},'-',{label:'在 SSH 终端中打开（任务目录）',icon:'i-terminal',a:'ctxssh'},{label:'复制会话 ID',icon:'i-copy'},'-',{label:'删除',icon:'i-trash',danger:true,a:'ctxdel'}];
+const CTX_PROJ=[{label:'新建任务',icon:'i-pencil',key:'Ctrl+N'},{label:'Git 管理…',icon:'i-git'},{label:'在 SSH 终端中打开',icon:'i-terminal'},'-',{label:'重命名',icon:'i-pencil'},'-',{label:'移除项目',icon:'i-trash',danger:true}];
+function osToast(level){const body=level==='A'?'接口联调 · claude-workbench · 权限确认':level==='B'?'接口联调 · 权限确认 · Bash(npm run build)':'权限确认';
+ const op=level==='A'?'方案 A（推荐）':level==='B'?'方案 B：加问题首行或命令':'方案 C：仅事件种类';
+ return `<div class="ost"><span class="ico">${I('i-terminal')}</span><div style="min-width:0"><div class="bn">SSH Workbench <span class="op">${op}</span></div><div class="tt">等待答复</div><div class="bd">${body}</div></div></div>`;}
+const AW_SWATCH=`<div class="swatch" id="awaitStage" style="display:flex;gap:16px;align-items:center;background:var(--bg-app);border:1px solid var(--border-3);border-radius:8px;padding:14px 18px" data-anchor="sd"><span>${SD('awaiting')} 待答复</span><span>${SD('busy')} 执行中</span><span>${SD('idle')} 空闲</span><span>${SD('stopped')} 已停止</span><span>${SD('exited')} 已退出</span><span style="color:var(--text-4);font-size:12px">tab 上另加「待答复」文字（三个方案同样适用）</span></div>`;
+
+/* ===== 页面（每页构建前设置锚点开关 A）===== */
+const PAGES=[
+ {id:'p1',title:'1 改前 / 改后总览',html:()=>{A={};
+  const before=`<figure class="fig"><figcaption>改前 · 当前 v2.2.7 布局<small>单终端全幅；Git / SSH 入口在右缘竖排；待答复只是红点</small></figcaption>${fit(winBefore())}</figure>`;
+  A={act:'actbar',badge:'actbadge',run:'runblock',sd:'sd',recent:'recent',filter:'fchip',k1:'tabtwo',k2:'tabaw',git:'capgit',panelBtn:'cappanel',conn:'capconn',attn:'capattn',panel:'tabs'};
+  return before+`<figure class="fig"><figcaption>改后 · 壳层改版目标布局<small>活动栏 + 分区侧栏 + 两级 tab + 胶囊区 + 右侧面板（默认关闭，图中为打开态）</small></figcaption>
+  ${fit(winAfter({}))}
+  <div class="notes"><ul>
+   <li>右缘竖排文字按钮移除：SSH 视图入口 → 活动栏，Git 入口 → 胶囊区。<b>tab 栏高度不变、不恢复底部状态栏</b>（延续「主区全部留给终端」）。</li>
+   <li>tab 栏右端原为空白，现承载 Git 入口、面板开关、连接状态、待处理计数——侧栏折叠后这些入口仍在。</li>
+   <li>终端分屏不在本期（3.20），预览见页 6。</li>
+  </ul></div></figure>`;}},
+ {id:'p2',title:'2 待处理与通知',html:()=>{A={term:'toastwhen'};
+  return `<figure class="fig"><figcaption>待处理收件箱<small>点 tab 栏右端「N 待处理」弹出；挂在窗口内，不抢终端焦点</small></figcaption>
+  ${fit(winAfter({panel:false,overlay:inbox()}))}
+  <div class="samples">
+   <div class="sample"><h4>系统通知正文 · 三选一</h4><div class="stage framed" style="padding:14px 130px 16px 16px"><div data-toast data-anchor="toast">${osToast('A')}</div></div></div>
+   <div class="sample"><h4>托盘悬停提示</h4><div class="stage framed" style="padding:14px 130px 16px 16px"><span class="tip" data-anchor="traytip">${I('i-terminal')}SSH Workbench（9 个任务运行中，3 个待答复）</span></div></div>
+  </div>
+  <div class="opts"><span class="opt on" data-os="A">正文 A：任务名、项目、事件种类（推荐）</span><span class="opt" data-os="B">B：加问题首行或命令</span><span class="opt" data-os="C">C：仅事件种类</span></div>
+  <div class="notes"><ul>
+   <li><b>推荐 A</b>：通知进入系统通知中心，锁屏与投屏都看得到，正文越小暴露面越小；点通知进入终端即可看到原文。</li>
+   <li>抑制条件：窗口有焦点且该任务在前台才静默，其余都通知（1.21）；完成与异常类只在窗口失焦时通知（1.22）；全屏时不弹（1.25）。</li>
+   <li>「等手机」挂起的任务计入收件箱，主操作是「回电脑处理」（1.9）。</li>
+  </ul></div></figure>
+  <figure class="fig"><figcaption>待答复形状 · 三选一（4.27）<small>现状：8px 实心圆点，仅靠红绿区分</small></figcaption>
+  <div class="opts" id="awaitOpts"><span class="opt on" data-await="a">方案 A：12px 圆 + 感叹号（推荐）</span><span class="opt" data-await="b">方案 B：实心菱形</span><span class="opt" data-await="c">方案 C：缺口环（与「执行中」转圈撞形）</span></div>
+  ${fit(AW_SWATCH)}
+  </figure>`;}},
+ {id:'p3',title:'3 命令面板 / 快捷键',html:()=>{A={};
+  return `<figure class="fig"><figcaption>命令面板<small>混合搜索：任务 / 项目 / SSH 连接 / 命令；输入 &gt; 只看命令</small></figcaption>
+  ${fit(winAfter({panel:false,overlay:palette()}))}
+  <div class="notes"><ul>
+   <li>范围是跳转 + 无副作用的打开类命令（2.7）；不含停止任务、删除等动作。</li>
+   <li><b>触发键待实测</b>：焦点在终端里时 Ctrl+K 是否与 Claude Code TUI 冲突须真机验证，冲突则退 Ctrl+Shift+P。</li>
+   <li>空结果显示「无匹配」+ 可用前缀提示 + 最近使用；Esc 只关最上层并把焦点还原。</li>
+  </ul></div></figure>
+  <figure class="fig"><figcaption>快捷键一览（Ctrl+/）<small>左侧蓝条为本期新增；「终端聚焦时」一列把既有裁决摊开</small></figcaption>
+  ${fit(winAfter({panel:false,overlay:keys()}))}
+  <div class="notes"><ul>
+   <li>关键取舍：现有快捷键在终端聚焦时<b>一律不劫持</b>，而日常焦点几乎总在终端里——切 tab 这类高频键必须进白名单，否则形同没有。</li>
+   <li>白名单里的每个键都要实测对 TUI 无副作用；有冲突的移出白名单或换键（2.1、2.3）。</li>
+  </ul></div></figure>`;}},
+ {id:'p4',title:'4 右键菜单',html:()=>{A={ctxRow:'ctx'};
+  const a=`<figure class="fig"><figcaption>任务行右键（远程项目的任务）<small>与 ⋯ 菜单同源；危险项在分隔线下方且不预选</small></figcaption>
+  ${fit(winAfter({panel:false,overlay:ctxMenu(-58,436,CTX_TASK)}))}
+  <div class="notes"><ul><li>「打开 / 切换到此任务」供键盘用户；「在 SSH 终端中打开（任务目录）」承接原右缘竖条的任务上下文入口（3.21）。</li>
+  <li>「删除」仍走原有确认弹窗；开启「跳过权限确认」时二次确认（4.24）。</li></ul></div></figure>`;
+  A={ctxProj:'ctxproj'};
+  return a+`<figure class="fig"><figcaption>项目行右键<small>与项目 ⋯ 菜单同源</small></figcaption>
+  ${fit(winAfter({panel:false,overlay:ctxMenu(-120,470,CTX_PROJ)}))}
+  </figure>`;}},
+ {id:'p5',title:'5 右侧辅助面板',html:()=>{A={panel:'all'};
+  const a=`<figure class="fig"><figcaption>标签「改动」<small>跟随前台任务；窄面板用「文件下拉 + 单栏 diff」；只读</small></figcaption>
+  ${fit(winAfter({small:true,panel:'diff'}))}
+  <div class="notes"><ul><li>行级批注回传、改动量徽标是二期。刷新时机：打开 / 切换 / 手动 / 本轮结束后一次（3.12）。</li>
+  <li>全功能三栏（分支 / 历史 / 工作区）仍在主区 Git 工作台，面板底部一键过去；Git 工作台在前台时面板自动隐藏（3.16）。</li></ul></div></figure>`;
+  return a+`<figure class="fig"><figcaption>标签「详情」与空态 / 错误态<small>详情只放现成数据；上下文用量是二期</small></figcaption>
+  ${fit(winAfter({small:true,panel:'info'}))}
+  ${fit(winAfter({small:true,panel:'offline'}))}
+  ${fit(winAfter({small:true,panel:'fail'}))}
+  </figure>`;}},
+ {id:'p6',title:'6 侧栏 / SSH 视图 / 二期候选',html:()=>{A={};
+  const a=`<figure class="fig"><figcaption>折叠与 SSH 视图<small>活动栏点击即切换视图，侧栏与主区联动（v2.1.2 分治语义不变）</small></figcaption>
+  <div class="fit"><div class="stage framed" style="display:flex;gap:26px;width:auto;min-width:0">
+   <div class="win" style="width:auto;height:420px">${actbar('proj','collapsed','actbadge')}<div style="width:230px;background:var(--bg-app)"></div></div>
+   <div class="win" style="width:auto;height:420px">${actbar('ssh','sshview')}${sshSidebar()}<div style="width:200px;background:var(--bg-input);padding:8px 10px;font:13px/1.45 var(--mono);color:#6ad08c">dev@vm:~$ <span style="color:#d7d7db">▍</span><div style="color:#7d7f89;margin-top:8px">SSH 控制台</div></div></div>
+  </div></div>
+  <div class="notes"><ul><li>SSH 视图下活动栏只显示 SSH 与设置（4.4）；左侧仍是纯服务器列表，不出现任何项目元素。</li>
+  <li>折叠后只剩活动栏，「项目」图标带待处理角标（4.6）；胶囊区的计数仍在。</li></ul></div></figure>`;
+  A={run:'runblock',recent:'recent',filter:'fchip',older:'older',more:'more'};
+  const b=`<figure class="fig"><figcaption>「进行中」与「最近」并存 · 过滤 · 「更早」默认折叠</figcaption>
+  ${fit(winAfter({panel:false}))}
+  <div class="notes"><ul>
+   <li>「进行中」列全部运行中任务（待答复优先，带等待时长），超过 8 行折叠成入口（4.10）；「最近」只列非运行中任务，保留「回到旧任务」的用途。</li>
+   <li>过滤、搜索、作用域 chips 叠加生效：作用域 → 状态 → 搜索词。</li>
+  </ul></div></figure>`;
+  A={};
+  const c=`<figure class="fig"><figcaption>零任务空态（6.7）</figcaption>
+  ${fit(`<div class="win small">${actbar('proj')}<div style="flex:1;display:flex;align-items:center;justify-content:center"><div class="empty" data-anchor="empty" style="padding:0">${I('i-folder')}<b>还没有任务</b><span>打开一个本机目录，或连接远程服务器开始</span><span class="acts"><button class="btn primary">${I('i-folder','sm')}打开本机目录</button><button class="btn">${I('i-server','sm')}连接远程服务器</button></span></div></div></div>`)}
+  </figure>
+  <figure class="fig"><figcaption>二期候选预览 · 终端分屏（3.20，本期不做）<small>仅示意，供范围裁决参考</small></figcaption>
+  ${fit(`<div class="win" style="height:460px">${actbar('proj')}<div class="sidebar" style="width:280px;min-width:280px">${head()}${searchRow(true)}</div><div class="main-area"><div class="tabs"><div class="tabs-scroll">${TABS.slice(0,2).map((x,i)=>`<div class="tabx${i===0?' active':''}" role="tab">${SD(i===0?'idle':'awaiting')}${i===0?`<span class="tab-proj">${x.p}</span><span class="tab-sep2">›</span>`:''}<span class="tab-task">${x.t}</span></div>`).join('')}</div><div class="tab-cap"><button class="cap icon on" data-anchor="split">${I('i-columns')}</button></div></div><div class="work" style="padding:4px"><div class="terminal-panel" style="padding:0;border-right:2px solid var(--border-1)"><div class="term">${tuiIdle()}</div></div><div class="terminal-panel" style="padding:0"><div class="term">${tuiAsk()}</div></div></div></div></div>`)}
+  <div class="notes"><ul><li>评审结论：默认窗口下每格约 49 列，会压缩 TUI；「可见 / 焦点 / 补偿」三合一的 active 语义需先拆开。建议二期单独出确认单。</li></ul></div></figure>`;
+  return a+b+c;}}
+];
+
+/* ===== 渲染与标注自动布局（气泡排入窗口两侧留白，引线指向锚点）===== */
+const NS='http://www.w3.org/2000/svg';
+function layoutCallouts(stage){
+  stage.querySelectorAll(':scope > .cos, :scope > .co').forEach(n=>n.remove());
+  const sr=stage.getBoundingClientRect(); if(sr.width<2) return 0;
+  const sb=stage.querySelector('.sidebar'); const splitX=sb? sb.getBoundingClientRect().right-sr.left+8 : sr.width/2;
+  const seen=new Set(),L=[],R=[];
+  stage.querySelectorAll('[data-anchor]').forEach(el=>{const k=el.getAttribute('data-anchor'); if(!k||!ITEMS[k]||seen.has(k))return; const r=el.getBoundingClientRect(); if(r.width<2||r.height<2)return; seen.add(k);
+    const it={k,ax:r.left-sr.left,aw:r.width,cy:r.top-sr.top+r.height/2}; (it.ax+it.aw/2<splitX?L:R).push(it);});
+  const H=stage.clientHeight,BH=20,GAP=6;
+  const place=arr=>{arr.sort((a,b)=>a.cy-b.cy); let y=6; arr.forEach(i=>{i.by=Math.max(y,i.cy-BH/2); y=i.by+BH+GAP;});
+    const over=arr.length? arr[arr.length-1].by+BH+6-H : 0; if(over>0){arr.forEach(i=>i.by-=over); for(let n=arr.length-2;n>=0;n--) if(arr[n].by>arr[n+1].by-BH-GAP) arr[n].by=arr[n+1].by-BH-GAP;}
+    if(arr.length&&arr[0].by<4){const d=4-arr[0].by; arr.forEach(i=>i.by+=d);}};
+  place(L); place(R);
+  const svg=document.createElementNS(NS,'svg'); svg.setAttribute('class','cos');
+  const draw=(arr,left)=>arr.forEach(i=>{ const w=Math.max(22,14+7*ITEMS[i.k].id.length); const bx=left?8:stage.clientWidth-8-w;
+    const b=document.createElement('span'); b.className='co'; b.dataset.co=i.k; b.textContent=ITEMS[i.k].id; b.title=ITEMS[i.k].id+' · '+ITEMS[i.k].t; b.style.left=bx+'px'; b.style.top=i.by+'px'; stage.appendChild(b);
+    const x1=left? bx+w+3 : bx-3, y1=i.by+BH/2, x2=left? i.ax-3 : i.ax+i.aw+3, mx=(x1+x2)/2;
+    const p=document.createElementNS(NS,'path'); p.setAttribute('d',`M${x1.toFixed(1)} ${y1.toFixed(1)}H${mx.toFixed(1)}V${i.cy.toFixed(1)}H${x2.toFixed(1)}`); svg.appendChild(p);
+    const c=document.createElementNS(NS,'circle'); c.setAttribute('cx',x2.toFixed(1)); c.setAttribute('cy',i.cy.toFixed(1)); c.setAttribute('r',2.4); svg.appendChild(c); });
+  draw(L,true); draw(R,false); stage.appendChild(svg);
+  return L.length+R.length;
+}
+function fitTabs(){document.querySelectorAll('.page.on .tabs').forEach(t=>{const sc=t.querySelector('.tabs-scroll'); t.classList.remove('tight'); void sc.offsetWidth; const trunc=[...sc.querySelectorAll('.tab-task')].some(el=>el.scrollWidth>el.clientWidth+1); t.classList.toggle('tight',trunc);});}
+function fitAll(){fitTabs();document.querySelectorAll('.page.on .fit').forEach(f=>{const st=f.querySelector(':scope > .stage'); if(!st)return; const s=Math.min(1,f.clientWidth/st.offsetWidth); if(s<1){st.style.transform=`scale(${s})`; f.style.height=(st.offsetHeight*s)+'px';} else {st.style.transform=''; f.style.height='';}});}
+const tabsEl=document.getElementById('docTabs'),pagesEl=document.getElementById('pages');
+PAGES.forEach((p,i)=>{const b=document.createElement('button');b.className='doc-tab'+(i===0?' on':'');b.textContent=p.title;b.dataset.page=p.id;tabsEl.appendChild(b);
+  const s=document.createElement('section');s.className='page'+(i===0?' on':'');s.id=p.id;s.innerHTML=p.html();pagesEl.appendChild(s);
+  const keys=ORDER.filter(k=>s.querySelector(`[data-anchor="${k}"]`)); if(keys.length) s.insertAdjacentHTML('beforeend',`<div class="legend">${keys.map(k=>`<span><b>${ITEMS[k].id}</b>${esc(ITEMS[k].t)}</span>`).join('')}</div>`);});
+function show(id){document.querySelectorAll('.doc-tab').forEach(b=>b.classList.toggle('on',b.dataset.page===id));document.querySelectorAll('.page').forEach(s=>s.classList.toggle('on',s.id===id));
+  document.querySelectorAll('.page.on .stage.framed').forEach(layoutCallouts); fitAll();}
+tabsEl.addEventListener('click',e=>{const b=e.target.closest('.doc-tab');if(b)show(b.dataset.page);});
+document.getElementById('tglCo').addEventListener('change',e=>document.body.classList.toggle('noco',!e.target.checked));
+document.getElementById('tglTheme').addEventListener('change',e=>{const on=e.target.checked;document.querySelectorAll('.stage').forEach(s=>{if(on)s.setAttribute('data-theme','light');else s.removeAttribute('data-theme');s.classList.toggle('light',on);});show(document.querySelector('.page.on').id);});
+document.addEventListener('click',e=>{
+  const o=e.target.closest('.opt[data-os]'); if(o){document.querySelectorAll('.opt[data-os]').forEach(x=>x.classList.toggle('on',x===o)); const host=o.closest('.fig').querySelector('[data-toast]'); host.innerHTML=osToast(o.dataset.os); show(document.querySelector('.page.on').id);}
+  const a=e.target.closest('.opt[data-await]'); if(a){document.querySelectorAll('.opt[data-await]').forEach(x=>x.classList.toggle('on',x===a)); document.getElementById('awaitStage').setAttribute('data-await',a.dataset.await);}
+});
+window.addEventListener('resize',()=>show(document.querySelector('.page.on').id));
+
+/* ===== 自检（供 Electron 渲染脚本调用）===== */
+function inter(a,b){return Math.min(a.right,b.right)-Math.max(a.left,b.left)>0.5 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>0.5;}
+window.__cwbDesignCheck=function(){
+  const res={overflowX:document.documentElement.scrollWidth>document.documentElement.clientWidth,pages:[]};
+  const prev=document.querySelector('.page.on').id;
+  document.querySelectorAll('.page').forEach(p=>{const was=p.classList.contains('on'); if(!was)p.classList.add('on');
+    p.querySelectorAll('.stage.framed').forEach(layoutCallouts); fitTabs();
+    const cos=[...p.querySelectorAll('.co')].map(c=>({key:c.dataset.co,el:c,rect:c.getBoundingClientRect()}));
+    const ov=[]; for(let i=0;i<cos.length;i++)for(let j=i+1;j<cos.length;j++) if(cos[i].el.parentElement===cos[j].el.parentElement&&inter(cos[i].rect,cos[j].rect)) ov.push(cos[i].key+'×'+cos[j].key);
+    const onWin=[]; p.querySelectorAll('.win').forEach(w=>{const wr=w.getBoundingClientRect(); cos.forEach(c=>{if(w.parentElement===c.el.parentElement&&inter(wr,c.rect)) onWin.push(c.key);});});
+    const clip=[]; p.querySelectorAll('.tab-task,.task-name,.run-name,.pop-q,.rp-sel .path,.sb-title,.cap,.fchip,.ost .bd,.ost .tt,.run-proj,.recent-name,.ctx-menu-item').forEach(el=>{ if(el.closest('.tabx:not(.active)'))return; if(el.scrollWidth>el.clientWidth+1) clip.push((el.className||el.tagName)+':'+el.textContent.trim().slice(0,10)); });
+    const unknown=[...p.querySelectorAll('[data-anchor]')].map(e=>e.getAttribute('data-anchor')).filter(k=>k&&!ITEMS[k]);
+    res.pages.push({page:p.id,callouts:cos.length,overlap:ov,onWindow:onWin,clipped:clip,unknownAnchor:unknown});
+    if(!was)p.classList.remove('on');});
+  show(prev); return res;};
+const first=window.__cwbDesignCheck();
+const tot=first.pages.reduce((n,p)=>n+p.callouts,0),bad=first.pages.reduce((n,p)=>n+p.overlap.length+p.onWindow.length+p.unknownAnchor.length+p.clipped.length,0);
+document.getElementById('docStats').textContent=`标注 ${tot} 处（${ORDER.length} 个条目）· 遮挡 ${bad} · 横向溢出 ${first.overflowX?'有':'无'}`;
+})();
+</script>
+</body>
+</html>
