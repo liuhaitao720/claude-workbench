@@ -204,15 +204,15 @@ describe('indexPalette / searchPalette（纯函数）', () => {
         tasks: [task('t1', { name: 'Login Page', cwd: 'D:\\work\\AuthService' })],
         projects: [makeProject({ id: 'p1', name: 'login-service' })],
         connections: [
-          makeConnection({ id: 'c1', name: '跳板机', host: '10.0.0.8', user: 'Deploy' }),
-          { ...makeConnection({ id: 'c2', name: '另一台', host: '10.0.0.9', user: 'dev' }), group: 'prod' }
+          makeConnection({ id: 'c1', name: '跳板机', host: '203.0.113.8', user: 'Deploy' }),
+          { ...makeConnection({ id: 'c2', name: '另一台', host: '203.0.113.9', user: 'dev' }), group: 'prod' }
         ]
       }),
       LABELS
     )
     expect(keys(searchPalette(entries, 'LOGIN'))).toEqual(['task:t1', 'project:p1']) // 任务名 + 项目名
     expect(keys(searchPalette(entries, 'authservice'))).toEqual(['task:t1']) // cwd
-    expect(keys(searchPalette(entries, '10.0.0.9'))).toEqual(['connection:c2']) // host
+    expect(keys(searchPalette(entries, '203.0.113.9'))).toEqual(['connection:c2']) // host
     expect(keys(searchPalette(entries, 'deploy'))).toEqual(['connection:c1']) // user
     expect(keys(searchPalette(entries, 'PROD'))).toEqual(['connection:c2']) // 分组
     expect(keys(searchPalette(entries, '跳板'))).toEqual(['connection:c1']) // 连接名
@@ -275,7 +275,7 @@ describe('indexPalette / searchPalette（纯函数）', () => {
       connectionId: 'needle-conn'
     }
     const conn: ConnectionRecord = {
-      ...makeConnection({ id: 'c1', name: 'gamma', host: '10.0.0.1', user: 'dev' }),
+      ...makeConnection({ id: 'c1', name: 'gamma', host: '203.0.113.1', user: 'dev' }),
       password: 'needle-pw',
       passwordEncrypted: 'needle-enc',
       keyPath: 'C:\\keys\\needle',
@@ -288,7 +288,7 @@ describe('indexPalette / searchPalette（纯函数）', () => {
     expect(entries.map((e) => [e.key, e.fields])).toEqual([
       ['task:t1', ['alpha', 'd:\\safe']],
       ['project:p1', ['beta']],
-      ['connection:c1', ['gamma', '10.0.0.1', 'dev']],
+      ['connection:c1', ['gamma', '203.0.113.1', 'dev']],
       ['command:newTask', ['新建任务']],
       ['command:git', ['打开 git 工作台']],
       ['command:sheet', ['快捷键一览']]
@@ -578,7 +578,7 @@ describe('CommandPalette 组件', () => {
     const api = installCwbMock()
     seed({
       tasks: [stopped('focus-stop'), running('focus-run')],
-      connections: [makeConnection({ id: 'c1', name: 'C1', host: '10.0.0.8', user: 'dev' })],
+      connections: [makeConnection({ id: 'c1', name: 'C1', host: '203.0.113.8', user: 'dev' })],
       selectedProjectId: null
     })
     const tick = (): number => useAppStore.getState().terminalFocusTick
@@ -627,7 +627,7 @@ describe('CommandPalette 组件', () => {
     expect(tick()).toBe(afterTasks)
 
     // 连接：打开 SSH 控制台，不请求
-    runEntry('10.0.0.8', 'connection:c1')
+    runEntry('203.0.113.8', 'connection:c1')
     expect(useAppStore.getState().sshConsoleCid).toBe('c1')
     expect(tick()).toBe(afterTasks)
     await act(async () => {}) // 冲掉 resumeTaskFlow / openSshConsole 的异步收尾
@@ -656,10 +656,10 @@ describe('CommandPalette 组件', () => {
     seed({
       projects: [],
       selectedProjectId: null,
-      connections: [makeConnection({ id: 'c1', name: '跳板机', host: '10.0.0.8', user: 'dev' })]
+      connections: [makeConnection({ id: 'c1', name: '跳板机', host: '203.0.113.8', user: 'dev' })]
     })
     renderPalette()
-    typeQuery('10.0.0.8') // host 命中
+    typeQuery('203.0.113.8') // host 命中
     expect(optionKeys()).toEqual(['connection:c1'])
     press('Enter')
     const s = useAppStore.getState()
@@ -808,7 +808,7 @@ describe('CommandPalette：空态 / 页脚 / 鼠标 / 隔离', () => {
   it('页脚：三条提示 + 结果数（随过滤变化）；分组标题按 任务 → 项目 → SSH 连接 → 命令；行提示任务 = Enter、其余 = 打开', () => {
     seed({
       tasks: [stopped('t1', 'alpha')],
-      connections: [makeConnection({ id: 'c1', name: 'C1', host: '10.0.0.8', user: 'dev' })]
+      connections: [makeConnection({ id: 'c1', name: 'C1', host: '203.0.113.8', user: 'dev' })]
     })
     renderPalette()
     const foot = (): string => document.querySelector('.cpal-foot')?.textContent ?? ''
