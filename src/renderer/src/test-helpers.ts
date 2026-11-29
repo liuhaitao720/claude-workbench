@@ -13,6 +13,8 @@ import type { ConnectionTestResult,
   CWBApi,
   NotifyConfig,
   NotifyEventFlags,
+  NotifyFailedEvent,
+  NotifyOpenEvent,
   ProjectRecord,
   ProviderConfig,
   PtyDataEvent,
@@ -25,6 +27,7 @@ import type { ConnectionTestResult,
   SkillMarketEntry,
   SkillMarketplaceInfo,
   TaskActivityEvent,
+  TaskAttentionEvent,
   TaskRecord,
   TaskUpdateEvent,
   TransferItem
@@ -122,6 +125,10 @@ export type CwbApiMock = Omit<CWBApi, 'addProject' | 'testConnection'> & {
   taskUpdateCallbacks: Array<(t: TaskUpdateEvent) => void>
   /** 捕获的 onTaskActivity 回调（v3.2） */
   activityCallbacks: Array<(e: TaskActivityEvent) => void>
+  /** v2.3.0 捕获的注意力 / 桌面提醒回调（每次安装新建，照 activityCallbacks 先例） */
+  attentionCallbacks: Array<(e: TaskAttentionEvent) => void>
+  notifyOpenCallbacks: Array<(e: NotifyOpenEvent) => void>
+  notifyFailedCallbacks: Array<(e: NotifyFailedEvent) => void>
   /** 捕获的 onCliOutput 回调（v0.5③：CliOutputView 订阅；测试注入输出事件用） */
   cliOutputCallbacks: Array<(e: CliOutputEvent) => void>
   /** 捕获的 onAppUpdateProgress 回调（v1.1.0：设置中心订阅；注入下载进度用） */
@@ -136,6 +143,10 @@ export type CwbApiMock = Omit<CWBApi, 'addProject' | 'testConnection'> & {
   taskDisposer: ReturnType<typeof vi.fn>
   /** onTaskActivity 返回的退订函数（v3.2） */
   activityDisposer: ReturnType<typeof vi.fn>
+  /** v2.3.0 三个新事件订阅返回的退订函数 */
+  attentionDisposer: ReturnType<typeof vi.fn>
+  notifyOpenDisposer: ReturnType<typeof vi.fn>
+  notifyFailedDisposer: ReturnType<typeof vi.fn>
   /** onCliOutput 返回的退订函数（v0.5③） */
   cliOutputDisposer: ReturnType<typeof vi.fn>
   /** onConnectionState 返回的退订函数（S6） */
@@ -177,6 +188,10 @@ export function installCwbMock(
   const ptyCallbacks: Array<(e: PtyDataEvent) => void> = []
   const taskUpdateCallbacks: Array<(t: TaskUpdateEvent) => void> = []
   const activityCallbacks: Array<(e: TaskActivityEvent) => void> = []
+  // v2.3.0：每次安装新建（不用模块级数组），用例之间互不串台
+  const attentionCallbacks: Array<(e: TaskAttentionEvent) => void> = []
+  const notifyOpenCallbacks: Array<(e: NotifyOpenEvent) => void> = []
+  const notifyFailedCallbacks: Array<(e: NotifyFailedEvent) => void> = []
   const ptyDisposer = vi.fn()
   const cliOutputCallbacks: Array<(e: CliOutputEvent) => void> = []
   const appUpdateProgressCallbacks: Array<(e: AppUpdateProgressEvent) => void> = []
@@ -185,6 +200,9 @@ export function installCwbMock(
   const cliOutputDisposer = vi.fn()
   const taskDisposer = vi.fn()
   const activityDisposer = vi.fn()
+  const attentionDisposer = vi.fn()
+  const notifyOpenDisposer = vi.fn()
+  const notifyFailedDisposer = vi.fn()
   const connectionStateDisposer = vi.fn()
   const remoteServerLogDisposer = vi.fn()
 
@@ -195,6 +213,12 @@ export function installCwbMock(
     ptyCallbacks,
     taskUpdateCallbacks,
     activityCallbacks,
+    attentionCallbacks,
+    notifyOpenCallbacks,
+    notifyFailedCallbacks,
+    attentionDisposer,
+    notifyOpenDisposer,
+    notifyFailedDisposer,
     cliOutputCallbacks,
     appUpdateProgressCallbacks,
     connectionStateCallbacks,
@@ -256,6 +280,20 @@ export function installCwbMock(
       activityCallbacks.push(cb)
       return activityDisposer
     }),
+    // v2.3.0 注意力与桌面提醒（可捕获回调；reportForeground 为 spy，供断言取值序列）
+    onTaskAttention: vi.fn((cb: (e: TaskAttentionEvent) => void) => {
+      attentionCallbacks.push(cb)
+      return attentionDisposer
+    }),
+    onNotifyOpen: vi.fn((cb: (e: NotifyOpenEvent) => void) => {
+      notifyOpenCallbacks.push(cb)
+      return notifyOpenDisposer
+    }),
+    onNotifyFailed: vi.fn((cb: (e: NotifyFailedEvent) => void) => {
+      notifyFailedCallbacks.push(cb)
+      return notifyFailedDisposer
+    }),
+    reportForeground: vi.fn(),
     pickDirectory: vi.fn(async () => null),
     importTasksFromSessions: vi.fn(async () => [] as TaskRecord[]),
     getInstalledMonoFonts: vi.fn(async () => ['Cascadia Mono', 'Consolas', 'SimSun-ExtB'] as string[]),

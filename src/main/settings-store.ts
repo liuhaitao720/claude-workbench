@@ -1,5 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { AppSettings } from '../shared/types'
+import { isDesktopNotifyFlagsLike, resolveDesktopNotifyFlags } from '../shared/desktop-notify'
 
 export interface AppSettingsChange {
   (settings: AppSettings): void
@@ -76,6 +77,12 @@ export class AppSettingsStore {
           ...(isFilesPanelPath(rec['filesPanelPath']) ? { filesPanelPath: { ...rec['filesPanelPath'] } } : {}),
           // v2.1.0 SSH 纯终端分栏比例（F5 评审：白名单补键——此前写了读不回，重启即丢）
           ...(isSshSplit(rec['sshSplit']) ? { sshSplit: { ...rec['sshSplit'] } } : {}),
+          // v2.3.0 桌面提醒开关（确认单 1.19；F5 教训：白名单不补键=写了读不回）。
+          // 缺省不落键——消费点经 defaultDesktopNotifyFlags() 兜底；非对象整体丢弃，
+          // 部分字段非法则逐字段回缺省（「非法回缺省」不等于「物化默认」）
+          ...(isDesktopNotifyFlagsLike(rec['desktopNotify'])
+            ? { desktopNotify: resolveDesktopNotifyFlags(rec['desktopNotify']) }
+            : {}),
           // v2.0.1 侧栏作用域（字符串窄集——非法值落 all 由消费点归一，此处只保结构）
           ...(typeof rec['sidebarScope'] === 'string' ? { sidebarScope: rec['sidebarScope'] } : {}),
           // v2.0 下载落位三键（缺省不落键=现行为：direct + 默认目录 + 按连接分档）
@@ -95,6 +102,11 @@ export class AppSettingsStore {
 
   set(patch: Partial<AppSettings>): AppSettings {
     const next = { ...this.get(), ...patch }
+    // v2.3.0：desktopNotify 写前归一（逐字段布尔，非法回缺省；undefined 视为不改动）——
+    // 此前 set 无任何校验，脏值会原样落盘
+    if (patch.desktopNotify !== undefined) {
+      next.desktopNotify = resolveDesktopNotifyFlags(patch.desktopNotify)
+    }
     const tmp = `${this.file}.tmp`
     writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
     renameSync(tmp, this.file)

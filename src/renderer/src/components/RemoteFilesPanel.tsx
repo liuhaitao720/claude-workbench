@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { RemoteFileEntry, TransferItem } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
+import { escapeStackSize } from '../hooks/escape-stack'
 import { SidebarMenu } from './SidebarMenu'
 import { compressNameError, defaultCompressName } from '../../../shared/remote-compress'
 
@@ -1070,6 +1071,8 @@ function TransfersButton({ connectionId, connName }: { connectionId: string; con
       }
     }
     const onKey = (ev: KeyboardEvent): void => {
+      // v2.3.0（2.12）：Esc 栈非空时让位——栈顶浮层自己消费 Esc，一次只关最上层
+      if (escapeStackSize() > 0) return
       if (ev.key === 'Escape') setOpen(false)
     }
     document.addEventListener('mousedown', onDown)

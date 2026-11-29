@@ -131,7 +131,9 @@ const SEND = {
   SshShellResize: 'cwb:ssh-shell:resize',
   SmokeReport: 'cwb:smoke:report',
   /** v0.5⑥：renderer window.close() 重定向（Electron 44 JS-close 直接销毁不走 close 事件） */
-  WindowClose: 'cwb:window:close'
+  WindowClose: 'cwb:window:close',
+  /** v2.3.0 桌面提醒：renderer 上报前台任务（有浮层遮挡时为 null；仅值变化时发，SEND 面无往返） */
+  ReportForeground: 'cwb:report:foreground'
 } as const
 
 const EVENT = {
@@ -160,7 +162,13 @@ const EVENT = {
   /** v2.2.0 手机答复：已处理（清横幅 + toast） */
   AnswerResolved: 'cwb:event:answer-resolved',
   /** v2.2.0 手机答复：通道状态（隧道/挂起计数） */
-  AnswerState: 'cwb:event:answer-state'
+  AnswerState: 'cwb:event:answer-state',
+  /** v2.3.0 注意力：hook 级事件（待答复 / 完成 / 异常 / 退出），main → renderer */
+  TaskAttention: 'cwb:event:task-attention',
+  /** v2.3.0 桌面提醒：系统通知被点击（taskId=null 落收件箱） */
+  NotifyOpen: 'cwb:event:notify-open',
+  /** v2.3.0 桌面提醒：系统通知发送失败（reason 为元数据码） */
+  NotifyFailed: 'cwb:event:notify-failed'
 } as const
 
 export const IpcChannels = { ...HANDLE, ...SEND, ...EVENT } as const

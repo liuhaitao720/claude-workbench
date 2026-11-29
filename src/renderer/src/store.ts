@@ -3,6 +3,9 @@ import type {
   AnswerPendingInfo,
   AnswerResolvedEvent,
   AnswerRuntimeState,
+  AttentionKind,
+  DesktopNotifyFlags,
+  TaskAttentionEvent,
   AppUpdateInfo,
   ConnectionRecord,
   ConnectionRuntimeState,
@@ -128,6 +131,12 @@ export interface SidebarPrefs {
   filesPanelPath?: Record<string, string>
   /** v2.1.0 SSH 纯终端 per-connection 分栏比例 */
   sshSplit?: Record<string, number>
+  /**
+   * v2.3.0 桌面提醒开关（确认单 1.19=A：独立一组，存本机 settings.json）。
+   * 与 sidebar 系列键同一白名单通道读入（loadSidebarPrefs）；缺省不落键，
+   * 消费点经 defaultDesktopNotifyFlags() 兜底。
+   */
+  desktopNotify?: DesktopNotifyFlags
 }
 
 /** v2.0.1 侧栏作用域（用户确认原型 design/sidebar-scope-v2.html）：
@@ -428,6 +437,21 @@ let reviewSeq = 0
 
 // ── app store ──────────────────────────────────────────────────────────
 
+/** v2.3.0 注意力条目：一段 awaiting 的累计信息（离开 awaiting 即删除，见 S1a） */
+export interface AttentionEntry {
+  /** 本段最早时刻（epoch ms；「已等」文案） */
+  firstAt: number
+  lastAt: number
+  /** 本段第几次待答复 hook */
+  seq: number
+  /** 最近一条事件的问题数 */
+  questions: number
+  /** 本段累计问题数（「N 个问题」） */
+  episodeQuestions: number
+  /** 本段出现过的事件种类（去重，保持出现顺序） */
+  kinds: AttentionKind[]
+}
+
 interface AppState {
   projects: ProjectRecord[]
   tasks: TaskRecord[]
@@ -441,6 +465,47 @@ interface AppState {
    * 优先查此表，无条目回退字节启发（见 statusVisual）。
    */
   activityMap: Partial<Record<string, TaskActivityEvent['activity']>>
+
+  // ── v2.3.0 注意力与效率（契约 C-5；骨架由 S0b 落定，逻辑由 S1a 实现）────────
+  /**
+   * hook 级注意力条目（taskId → 本段 awaiting 的累计信息）。与 activityMap 的清理点同步；
+   * 「待处理集」是纯派生（running ∧ awaiting ∧ 未被手机应答挂起），不另存列表。
+   */
+  attention: Partial<Record<string, AttentionEntry>>
+  /** 待处理收件箱浮层 / 命令面板 / 快捷键一览的开合 */
+  inboxOpen: boolean
+  paletteOpen: boolean
+  shortcutSheetOpen: boolean
+  /** 打开中的浮层数（订阅 Esc 栈得出）：>0 即视为有遮挡——前台上报为 null、页面级键不分发 */
+  overlayDepth: number
+  /** 会话内「最近使用」的任务 tab（setActive 时前插去重，上限 20；命令面板排序用） */
+  recentTaskIds: string[]
+  /** 系统通知发送失败后的应用内提示（taskId=null 表示合并通知） */
+  notifyFailedNotice: { taskId: string | null; at: number } | null
+  /** 「新建任务」请求（命令面板与页面级快捷键同源；ProjectSidebar 消费 tick） */
+  newTaskRequest: { projectId: string | null; tick: number } | null
+  /** 「聚焦侧栏搜索」请求（tick 递增即触发一次） */
+  sidebarSearchFocusTick: number
+  /**
+   * 页面级快捷键总开关：只门控 5 个既有页面级条目（Ctrl+N / F / B / Shift+D / Shift+S）。
+   * 缺省 false——S7b 挂载快捷键宿主时旧行为不变；S8a 删除旧 effect 的同一改动里置 true。
+   */
+  pageShortcutsEnabled: boolean
+  /** hook 级注意力事件落地（S1a 实现） */
+  applyTaskAttention: (e: TaskAttentionEvent) => void
+  /** 系统通知点击的落点（S1a 实现）：切到该任务（不自动恢复）；null = 退出 SSH 视图并开收件箱 */
+  focusTaskFromNotice: (taskId: string | null) => void
+  setInboxOpen: (open: boolean) => void
+  setPaletteOpen: (open: boolean) => void
+  setShortcutSheetOpen: (open: boolean) => void
+  /** 在统一 tab 序列（任务 → Git → SSH）里循环 / 跳转（S1a 实现） */
+  cycleTab: (dir: 1 | -1) => void
+  jumpToTab: (index: number) => void
+  dismissNotifyFailed: () => void
+  requestNewTask: (projectId?: string | null) => void
+  requestSidebarSearchFocus: () => void
+  /** 桌面提醒开关变更（写回本机 settings.json；S1a 实现） */
+  setDesktopNotify: (patch: Partial<DesktopNotifyFlags>) => void
 
   /** v0.5①/③：Skills 弹窗开合 + v0.9 设置中心——折叠 rail、侧栏按钮多入口共用。
    *  v1.2.1：关于并入设置中心（同一弹窗的「关于」分类），不再有独立 aboutOpen；
@@ -707,6 +772,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
   openTaskIds: [],
   activeTaskId: null,
   activityMap: {},
+  // v2.3.0 注意力与效率（初值；逻辑由 S1a 实现）
+  attention: {},
+  inboxOpen: false,
+  paletteOpen: false,
+  shortcutSheetOpen: false,
+  overlayDepth: 0,
+  recentTaskIds: [],
+  notifyFailedNotice: null,
+  newTaskRequest: null,
+  sidebarSearchFocusTick: 0,
+  pageShortcutsEnabled: false,
   skillsOpen: false,
   settingsOpen: false,
   searchOpen: false,
@@ -1633,7 +1709,32 @@ export const useAppStore = create<AppState>()((set, get) => ({
   closeSettings: () => set({ settingsOpen: false }),
   openSearch: () => set({ searchOpen: true }),
   closeSearch: () => set({ searchOpen: false }),
-  setAppUpdateInfo: (info) => set({ appUpdateInfo: info })
+  setAppUpdateInfo: (info) => set({ appUpdateInfo: info }),
+
+  // ── v2.3.0 注意力与效率：契约骨架（S0b）。标「S1a 实现」的是空桩，逻辑在 S1a 落地；
+  // 其余是没有业务逻辑的直写动作，骨架即终版。
+  applyTaskAttention: () => {
+    // S1a 实现
+  },
+  focusTaskFromNotice: () => {
+    // S1a 实现
+  },
+  setInboxOpen: (open) => set({ inboxOpen: open }),
+  setPaletteOpen: (open) => set({ paletteOpen: open }),
+  setShortcutSheetOpen: (open) => set({ shortcutSheetOpen: open }),
+  cycleTab: () => {
+    // S1a 实现
+  },
+  jumpToTab: () => {
+    // S1a 实现
+  },
+  dismissNotifyFailed: () => set({ notifyFailedNotice: null }),
+  requestNewTask: (projectId = null) =>
+    set((s) => ({ newTaskRequest: { projectId, tick: (s.newTaskRequest?.tick ?? 0) + 1 } })),
+  requestSidebarSearchFocus: () => set((s) => ({ sidebarSearchFocusTick: s.sidebarSearchFocusTick + 1 })),
+  setDesktopNotify: () => {
+    // S1a 实现
+  }
 }))
 
 // v0.5.3 系统主题切换：偏好为 system 时重算 effectiveTheme 并刷 DOM；

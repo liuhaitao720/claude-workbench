@@ -66,3 +66,52 @@ describe('AppSettingsStore', () => {
     expect(store.get().language).toBe('zh')
   })
 })
+
+/**
+ * v2.3.0 桌面提醒开关（契约 C-14）：白名单补键、写后读回、非法回缺省。
+ * 关键约束——「缺省不落键」：文件没有该键时 get() 不得物化默认对象，否则上面 5 处
+ * 精确 toEqual 的既有用例会红；缺省值由消费点经 defaultDesktopNotifyFlags() 兜底。
+ */
+describe('AppSettingsStore · v2.3.0 desktopNotify', () => {
+  let dir: string
+  let file: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cwb-settings-dn-'))
+    file = join(dir, 'settings.json')
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('缺省不落键：文件无 desktopNotify 时 get() 不含该键', () => {
+    const settings = new AppSettingsStore(file).get()
+    expect('desktopNotify' in settings).toBe(false)
+  })
+
+  it('写后读回：set 携带 desktopNotify → 落盘 → 新实例读回同值', () => {
+    const store = new AppSettingsStore(file)
+    const flags = { awaiting: false, stop: true, stopFailure: false, exit: true }
+    expect(store.set({ desktopNotify: flags }).desktopNotify).toEqual(flags)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ desktopNotify: flags })
+    expect(new AppSettingsStore(file).get().desktopNotify).toEqual(flags)
+  })
+
+  it('非法字段逐字段回缺省；非对象整体丢弃（不落键）', () => {
+    writeFileSync(file, JSON.stringify({ desktopNotify: { awaiting: 'yes', stop: true } }))
+    expect(new AppSettingsStore(file).get().desktopNotify).toEqual({
+      awaiting: true,
+      stop: true,
+      stopFailure: true,
+      exit: false
+    })
+    writeFileSync(file, JSON.stringify({ desktopNotify: 'garbage' }))
+    expect('desktopNotify' in new AppSettingsStore(file).get()).toBe(false)
+  })
+
+  it('set 对 desktopNotify 归一：脏值不原样落盘', () => {
+    const store = new AppSettingsStore(file)
+    store.set({ desktopNotify: { awaiting: 1, stop: false, stopFailure: true } as never })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
+      desktopNotify: { awaiting: true, stop: false, stopFailure: true, exit: false }
+    })
+  })
+})

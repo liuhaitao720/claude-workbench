@@ -80,6 +80,11 @@ import {
 import { readRemoteNotify, writeRemoteNotify } from './remote-notify'
 import { readRemoteNotifySettings, writeRemoteNotifyAnswer, writeRemoteNotifyEvents } from './remote-notify'
 import { AnswerBridge } from './answer-bridge'
+import {
+  createDesktopNotifier,
+  type DesktopNotifyDeps,
+  type DesktopNotifier
+} from './desktop-notify'
 import { importRemoteSkillFolder, removeRemoteSkill } from './remote-skills'
 import { FileTransferManager, type TransferItem } from './file-transfer'
 import { createModelsProbe, type ModelsProbeResult } from './provider-models'
@@ -153,6 +158,14 @@ const REMOTE_NOTIFY_CACHE_TTL_MS = 60_000
 
 export function broadcastRemoteServerLog(e: RemoteServerLogEvent): void {
   broadcastEvent(IpcChannels.RemoteServerLog, e)
+}
+
+/**
+ * v2.3.0 系统通知被点击 → cwb:event:notify-open【S3a 产生（通知器点击回调；先还原窗口
+ * 再广播）/ S1a 消费（focusTaskFromNotice）】。taskId=null 落收件箱（合并通知、未知任务）。
+ */
+export function broadcastNotifyOpen(taskId: string | null): void {
+  broadcastEvent(IpcChannels.NotifyOpen, { taskId })
 }
 
 /**
@@ -360,6 +373,14 @@ export interface AppContext {
   readonly remotePty: RemotePtyHub
   /** v2.2.0 本地任务手机答复桥（hook 挂起 resolve / presence / 桌面中止） */
   readonly answer: AnswerBridge
+  /** v2.3.0 桌面提醒通知器（依赖注入；S0a 骨架为惰性桩，S3a 实现逻辑） */
+  readonly desktopNotify: DesktopNotifier
+  /**
+   * v2.3.0 处于手机应答挂起中的任务 id 集合（只读视图）。仅用于把挂起任务排除出托盘
+   * 待答复数与桌面通知（确认单 1.9 顺延第二步：挂起期间终端里没有可答的对话框）；
+   * 由 answerBridge 的 pending / resolved 回调维护，不改手机应答行为。
+   */
+  readonly heldTaskIds: ReadonlySet<string>
 }
 
 export interface AppContextOptions {
@@ -375,6 +396,18 @@ export interface AppContextOptions {
    * 无参路径/测试可用，接线完整性先行）。
    */
   connection?: ConnectionManager
+  /**
+   * v2.3.0 待答复计数变化旁路（托盘 tooltip / 菜单首项 / 角标；确认单 1.32 / 1.33）。
+   * 组合根（main.ts）传入；仅计数变化时回调。只送 awaiting——running 仍由既有的
+   * `onTaskUpdate` 路径（runningCountOf）提供，避免双真值源。S2 产生 / S3b 消费。
+   */
+  onAttentionChange?: (c: { awaiting: number }) => void
+  /**
+   * v2.3.0 桌面提醒通知器的依赖注入缝：`notificationFactory`（生产=Electron Notification）
+   * 与 `windowState`（含 `revealWindow`）由 main.ts 传入；缺省=惰性桩，不发任何通知
+   * （registerIpcHandlers 无参路径 / 测试 / smoke 可用）。
+   */
+  desktopNotify?: DesktopNotifyDeps
 }
 
 /** S4 远程任务 settings 落点（VM 侧；4.6=A 单轨——客户端构造+SFTP 写入） */
@@ -769,6 +802,35 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     return cid !== undefined && cid !== '' ? cid : undefined
   }
 
+  // v2.3.0 桌面提醒通知器：依赖经 AppContextOptions 注入；未注入 factory 即惰性不发
+  //（构造期零 Electron API——ipc.test 以最小 Electron 替身构造 ctx 也不受影响）
+  const desktopNotify = createDesktopNotifier(options.desktopNotify ?? {})
+  /**
+   * v2.3.0 手机应答挂起登记（连接 → 任务 → 计数）。每条 pending 恰对应一条 resolved；
+   * 仅用于把挂起任务排除出托盘待答复数与桌面通知，不改手机应答行为。
+   */
+  const heldByConnection = new Map<string, Map<string, number>>()
+  const heldTaskIds = new Set<string>()
+  const syncHeldTaskIds = (): void => {
+    heldTaskIds.clear()
+    for (const counts of heldByConnection.values()) {
+      for (const taskId of counts.keys()) heldTaskIds.add(taskId)
+    }
+  }
+  const noteHeld = (connectionId: string | undefined, taskId: string, delta: 1 | -1): void => {
+    const cid = connectionId ?? ''
+    let counts = heldByConnection.get(cid)
+    if (counts === undefined) {
+      if (delta < 0) return
+      counts = new Map()
+      heldByConnection.set(cid, counts)
+    }
+    const next = (counts.get(taskId) ?? 0) + delta
+    if (next <= 0) counts.delete(taskId)
+    else counts.set(taskId, next)
+    if (counts.size === 0) heldByConnection.delete(cid)
+    syncHeldTaskIds()
+  }
   // v2.2.0 手机答复桥（本地任务 hook 挂起 + presence 播报 + 桌面中止）
   const answerBridge: AnswerBridge = new AnswerBridge({
     getConfig: () => notify.getAnswer(),
@@ -790,8 +852,14 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
         /* 手机停止失败静默（任务可能已退出） */
       })
     },
-    onPending: (info) => broadcast(IpcChannels.AnswerPending, info),
-    onResolved: (e) => broadcast(IpcChannels.AnswerResolved, e),
+    onPending: (info) => {
+      noteHeld(info.connectionId, info.pending.taskId, 1)
+      broadcast(IpcChannels.AnswerPending, info)
+    },
+    onResolved: (e) => {
+      noteHeld(e.connectionId, e.taskId, -1)
+      broadcast(IpcChannels.AnswerResolved, e)
+    },
     onState: (s) => broadcast(IpcChannels.AnswerState, s)
   })
   answerBridgeRef = answerBridge
@@ -1513,7 +1581,9 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     appUpdate,
     connection,
     remotePty,
-    answer: answerBridge
+    answer: answerBridge,
+    desktopNotify,
+    heldTaskIds
   }
 }
 
@@ -2723,6 +2793,11 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   // v0.5⑥：renderer window.close() 重定向接收——走 win.close()（X 按钮同路径，触发 close 拦截）
   ipcMain.on(IpcChannels.WindowClose, () => {
     for (const w of BrowserWindow.getAllWindows()) w.close()
+  })
+  // v2.3.0 renderer 前台任务上报（桌面提醒抑制依据，确认单 1.21；S1a 产生 / S3a 消费）。
+  // 只接受字符串或 null——畸形载荷一律按「无前台任务」处理（宁可多提醒，不可漏提醒）
+  ipcMain.on(IpcChannels.ReportForeground, (_e, taskId: unknown) => {
+    ctx.desktopNotify.setForeground(typeof taskId === 'string' && taskId !== '' ? taskId : null)
   })
   // S4 冒烟回执：renderer 收到 PTY 数据后回报，累积到 ctx.smokeReports（编排侧轮询断言）
   ipcMain.on(IpcChannels.SmokeReport, (_e, payload: string) => {

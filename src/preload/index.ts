@@ -17,6 +17,8 @@ import type {
   LocalProxyStatus,
   NotifyConfig,
   NotifyEventFlags,
+  NotifyFailedEvent,
+  NotifyOpenEvent,
   NotifySettingsView,
   ProviderConfig,
   ProviderRegistryState,
@@ -31,6 +33,7 @@ import type {
   SkillMarketEntry,
   SkillMarketplaceInfo,
   TaskActivityEvent,
+  TaskAttentionEvent,
   ProjectRecord,
   PtyDataEvent,
   TaskRecord,
@@ -75,6 +78,10 @@ const api: CWBApi = {
   ptyResize: (taskId, cols, rows) => {
     void ipcRenderer.send(IpcChannels.PtyResize, taskId, cols, rows)
   },
+  // v2.3.0 前台任务上报（SEND 面，无往返；null = 无前台任务）
+  reportForeground: (taskId) => {
+    void ipcRenderer.send(IpcChannels.ReportForeground, taskId)
+  },
   // events
   onPtyData: (cb) => {
     const listener = (_e: unknown, ev: PtyDataEvent): void => cb(ev)
@@ -90,6 +97,22 @@ const api: CWBApi = {
     const listener = (_e: unknown, ev: TaskActivityEvent): void => cb(ev)
     ipcRenderer.on(IpcChannels.TaskActivity, listener as never)
     return () => ipcRenderer.removeListener(IpcChannels.TaskActivity, listener as never)
+  },
+  // v2.3.0 注意力与桌面提醒事件（disposer 模式同上）
+  onTaskAttention: (cb) => {
+    const listener = (_e: unknown, ev: TaskAttentionEvent): void => cb(ev)
+    ipcRenderer.on(IpcChannels.TaskAttention, listener as never)
+    return () => ipcRenderer.removeListener(IpcChannels.TaskAttention, listener as never)
+  },
+  onNotifyOpen: (cb) => {
+    const listener = (_e: unknown, ev: NotifyOpenEvent): void => cb(ev)
+    ipcRenderer.on(IpcChannels.NotifyOpen, listener as never)
+    return () => ipcRenderer.removeListener(IpcChannels.NotifyOpen, listener as never)
+  },
+  onNotifyFailed: (cb) => {
+    const listener = (_e: unknown, ev: NotifyFailedEvent): void => cb(ev)
+    ipcRenderer.on(IpcChannels.NotifyFailed, listener as never)
+    return () => ipcRenderer.removeListener(IpcChannels.NotifyFailed, listener as never)
   },
   // dialog
   pickDirectory: () => ipcRenderer.invoke(IpcChannels.DialogPickDirectory) as Promise<string | null>,

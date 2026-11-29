@@ -14,7 +14,9 @@ export function HostKeyConfirmDialog() {
   const pending = useAppStore((s) => s.pendingHostKeyConfirm)
   const confirmHostKeyFlow = useAppStore((s) => s.confirmHostKeyFlow)
   const dismissHostKeyConfirm = useAppStore((s) => s.dismissHostKeyConfirm)
-  useEscapeClose(dismissHostKeyConfirm)
+  // v2.3.0：本组件常驻挂载（无待确认项时返回 null）——只在有待确认项时才进 Esc 栈，
+  // 否则栈里永远有一条幽灵记录（栈外监听让位、「有浮层打开」判定都会失真）
+  useEscapeClose(dismissHostKeyConfirm, pending !== null)
 
   if (pending === null) return null
   const connection = connections.find((c) => c.id === pending.connectionId)

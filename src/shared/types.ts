@@ -3,6 +3,7 @@
  * 唯一事实源：doc/design/spec-v1.md §5（v1.3）。契约变更须走主控编译红流程，子任务不得静默修改。
  */
 import type { AnswerPendingView } from './remote-protocol'
+import type { AnswerKind } from './answer-decision'
 
 /** 项目记录【S2 project-store 写 / S3 侧栏读】 */
 export interface ProjectRecord {
@@ -155,6 +156,19 @@ export interface NotifyConfig {
  * exit=进程退出/显式停止。
  */
 export interface NotifyEventFlags {
+  awaiting: boolean
+  stop: boolean
+  stopFailure: boolean
+  exit: boolean
+}
+
+/**
+ * v2.3.0 桌面提醒开关（本机 settings.json 的 `desktopNotify` 段；确认单 1.17 / 1.19）。
+ * 与上面的 `NotifyEventFlags`（webhook 推送）相互独立：推送「不在场才发」，桌面提醒
+ * 「在场看别处也发」。缺省值与推送**相反**——待答复开、异常结束开、本轮完成关、
+ * 进程自行退出关（单一事实源：`defaultDesktopNotifyFlags()`，src/shared/desktop-notify.ts）。
+ */
+export interface DesktopNotifyFlags {
   awaiting: boolean
   stop: boolean
   stopFailure: boolean
@@ -561,6 +575,48 @@ export interface AppSettings {
   sidebarCollapsedPersist?: boolean
   /** 服务器节点折叠态（3.8=A：连接档案 id → 折叠/展开） */
   serverNodesCollapsed?: Record<string, boolean>
+  /**
+   * v2.3.0 桌面提醒开关（确认单 1.19=A：独立一组，存本机 settings.json）。
+   * 可选字段：缺省不落键——消费点用 `defaultDesktopNotifyFlags()` 兜底。
+   */
+  desktopNotify?: DesktopNotifyFlags
+}
+
+/**
+ * v2.3.0 注意力事件种类（确认单 1.2）。前三种复用手机答复的 `AnswerKind`（同源 hook）；
+ * form=其它表单类待答复；stop / stopFailure 以 Stop / StopFailure hook 为源；
+ * exit 仅在进程自行退出（`status === 'exited'`）时发。
+ */
+export type AttentionKind = AnswerKind | 'form' | 'stop' | 'stopFailure' | 'exit'
+
+/**
+ * v2.3.0 hook 级注意力事件（随活动态一并下发，取代「每 5 分钟才提醒一次」的粗粒度）。
+ * - at / firstAt：epoch 毫秒；firstAt = 本段 awaiting 最早时刻（「已等」文案）
+ * - seq：本段 awaiting 内第几次待答复 hook（限频依据）
+ * - questions：本载荷的问题数（载荷不可解析或远程回放空体时取 1）
+ * - episodeQuestions：本段 awaiting 累计问题数（「N 个问题」文案）
+ * - 离开 awaiting 时 firstAt / seq / episodeQuestions 归零
+ * 不含问题原文、命令、回复摘要（1.35）。
+ */
+export interface TaskAttentionEvent {
+  taskId: string
+  kind: AttentionKind
+  at: number
+  firstAt: number
+  seq: number
+  questions: number
+  episodeQuestions: number
+}
+
+/** v2.3.0 系统通知被点击（main → renderer；taskId=null 落收件箱） */
+export interface NotifyOpenEvent {
+  taskId: string | null
+}
+
+/** v2.3.0 系统通知发送失败（main → renderer）；reason 为元数据码，不含内容 */
+export interface NotifyFailedEvent {
+  taskId: string | null
+  reason: string
 }
 
 /** 任务活动状态事件（v3.2：'busy'=执行中黄转圈 | 'awaiting'=待答复红 | 'idle'=就绪绿） */
@@ -778,6 +834,12 @@ export interface CWBApi {
   ptyWrite(taskId: string, data: string): void
   /** 终端尺寸变化联动 */
   ptyResize(taskId: string, cols: number, rows: number): void
+  /**
+   * v2.3.0 上报前台任务（桌面提醒的抑制依据，确认单 1.21）：有焦点且该任务在前台可见
+   * 才静默待答复通知。taskId=null 表示无前台任务（Git / SSH / 审查前台，或有浮层遮挡）。
+   * renderer 只在值变化时发；订阅建立时发一次初值。SEND 面，无往返。
+   */
+  reportForeground(taskId: string | null): void
 
   // ── events（3）────────────────────────────────
   /** PTY 输出订阅；返回显式退订函数（任务删除/组件卸载必调用） */
@@ -791,6 +853,12 @@ export interface CWBApi {
    * 【v3.2 契约变更·第 18 法】
    */
   onTaskActivity(cb: (e: TaskActivityEvent) => void): Unsubscribe
+  /** v2.3.0 hook 级注意力事件订阅（待答复 / 完成 / 异常 / 退出）；返回显式退订函数 */
+  onTaskAttention(cb: (e: TaskAttentionEvent) => void): Unsubscribe
+  /** v2.3.0 系统通知被点击；返回显式退订函数 */
+  onNotifyOpen(cb: (e: NotifyOpenEvent) => void): Unsubscribe
+  /** v2.3.0 系统通知发送失败；返回显式退订函数 */
+  onNotifyFailed(cb: (e: NotifyFailedEvent) => void): Unsubscribe
 
   // ── dialog（1）───────────────────────────────
   /** 原生目录选择框（main 侧 dialog.showOpenDialog）；取消返回 null */

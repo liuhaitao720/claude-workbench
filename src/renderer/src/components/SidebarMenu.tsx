@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { escapeStackSize } from '../hooks/escape-stack'
 
 export interface MenuItemDef {
   label: string
@@ -63,6 +64,8 @@ export function SidebarMenu({
       onClose()
     }
     const onKey = (e: KeyboardEvent) => {
+      // v2.3.0（2.12）：Esc 栈非空时让位——栈顶浮层自己消费 Esc，一次只关最上层
+      if (escapeStackSize() > 0) return
       if (e.key === 'Escape') onClose()
     }
     // capture=true：捕获 .project-list 等滚动容器的 scroll（不冒泡）——滚动即关（评审 F3）

@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { DiffHunk } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
+import { escapeStackSize } from '../hooks/escape-stack'
 import { focusActiveTerminal } from './TerminalPanel'
 
 /**
@@ -130,6 +131,8 @@ export function DiffReview() {
       if (e.key !== 'Escape' || useAppStore.getState().reviewState === null) return
       // 弹窗类场景不抢（对话框自身处理 Esc）——简单起见仅审查前台时响应
       if (!useAppStore.getState().reviewActive) return
+      // v2.3.0（2.12）：Esc 栈非空（对话框 / 命令面板等浮层打开）时让位，只关最上层
+      if (escapeStackSize() > 0) return
       closeReview()
       focusActiveTerminal()
     }
