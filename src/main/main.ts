@@ -1,20 +1,43 @@
-import { app, BrowserWindow, Menu } from 'electron'
+import { app, BrowserWindow, Menu, Notification } from 'electron'
 import { execFile, execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import {
   broadcastConnectionState,
+  broadcastNotifyOpen,
   broadcastRemoteServerLog,
   createAppContext,
   registerIpcHandlers,
   type AppContext
 } from './ipc'
 import { CrashLogger } from './crash-log'
+import type { DesktopNotifyDeps, WindowStateProbe } from './desktop-notify'
 import { countLiveRunningTasks } from './running-count'
 import { mainLanguage } from './language'
-import { resolveClaudeCommand } from './pty-manager'
+import { resolveClaudeCommand, setProbeClaudeCommandOverride } from './pty-manager'
+import {
+  PROBE_ARM_KEYDOWN_JS,
+  PROBE_FOCUS_TERMINAL_JS,
+  PROBE_KEYS,
+  PROBE_KEYS_RESULT_PREFIX,
+  PROBE_READ_KEYDOWN_JS,
+  PROBE_READ_STATE_JS,
+  PROBE_READY_JS,
+  buildProbeReferenceNotes,
+  diffProbeAppAction,
+  evaluateProbeKeys,
+  extractProbeHex,
+  parseProbeKeysBaseline,
+  type ProbeKeyEventSample,
+  type ProbeKeyResult,
+  type ProbeKeysBaseline,
+  type ProbeKeysResult,
+  type ProbeModifier,
+  type ProbePageState
+} from './probe-keys'
+import type { TaskRecord } from '../shared/types'
 import { versionProbeCommand } from './platform'
 import { initSingleInstance } from './single-instance'
 import { createSshConnectionStack } from './ssh'
@@ -25,7 +48,13 @@ import {
   ensureServer,
   resolveLocalServerPackage
 } from './server-installer'
-import { attachCloseToTray, setupTray, type TrayHandle } from './tray'
+import {
+  attachCloseToTray,
+  setupTray,
+  shouldCloseToTray,
+  titleWithPrefix,
+  type TrayHandle
+} from './tray'
 import { migrateLegacyUserData } from './userdata-migrate'
 
 const execFileAsync = promisify(execFile)
@@ -48,6 +77,12 @@ const RENDERER_SETTLE_MS = 300
 /** 自动升级开始检查的延迟（等窗口/托盘稳定；避免与首屏渲染抢网络与 CPU） */
 const AUTO_UPDATE_START_DELAY_MS = 5_000
 
+/**
+ * v2.3.0 Windows 通知归属用的 AUMID（确认单 1.30）——必须与 electron-builder.yml 的 `appId`
+ * 一致：安装版的开始菜单快捷方式带这个标识，系统通知靠它把 toast 归到本应用。
+ */
+const WIN_APP_USER_MODEL_ID = 'com.sshworkbench.app'
+
 // ── 启动模式解析（须在 app ready 前） ─────────────────────────────────
 
 const SMOKE_FLAG = process.argv.includes('--smoke')
@@ -58,6 +93,18 @@ const INPUT_PROBE_FLAG = process.argv.includes('--smoke-input')
 /** v1.0.8 渲染器探针 --probe-webgl：开真实任务终端后断言 WebGL 渲染器已激活
  *  （.xterm-screen 出现 canvas；DOM 渲染器无 canvas）。中文栅格对齐修复的前置验收。 */
 const WEBGL_PROBE_FLAG = process.argv.includes('--probe-webgl')
+
+/**
+ * v2.3.0 S9 键位拦截探针 --probe-keys：在真实 Electron + 真实 node-pty 里逐键记录「送入 PTY 的字节」
+ * 与「应用动作终态」（终端快捷键拦截落地前后的比对，L3 手段；由 tools/probe-keys.mjs 驱动）。
+ * 启动命令取环境变量 CWB_CLAUDE_CMD（runner 指向 tools/probe-keys-echo.cmd|cjs）——生产路径不读环境
+ * 变量，仅本分支读这一次，再经 setProbeClaudeCommandOverride 注入；--compare=<baseline.json> 为复跑模式。
+ */
+const PROBE_KEYS_FLAG = process.argv.includes('--probe-keys')
+const PROBE_KEYS_CLAUDE_CMD = PROBE_KEYS_FLAG ? (process.env['CWB_CLAUDE_CMD'] ?? '') : ''
+const PROBE_KEYS_COMPARE_PATH = PROBE_KEYS_FLAG
+  ? (process.argv.find((a) => a.startsWith('--compare='))?.slice('--compare='.length) ?? null)
+  : null
 
 /** --smoke-recovery[=phase-a|phase-b]：无值默认 phase-a */
 function recoveryPhase(): 'a' | 'b' | null {
@@ -84,9 +131,14 @@ function remoteSmokePhase(): 'a' | 'b' | null {
 
 const REMOTE_SMOKE = remoteSmokePhase()
 
-/** 冒烟编排模式（--smoke 或 --smoke-recovery） */
+/** 冒烟编排模式（--smoke / --smoke-recovery / --smoke-input / --probe-webgl / --smoke-remote / --probe-keys） */
 const isSmokeRun =
-  SMOKE_FLAG || RECOVERY !== null || INPUT_PROBE_FLAG || WEBGL_PROBE_FLAG || REMOTE_SMOKE !== null
+  SMOKE_FLAG ||
+  RECOVERY !== null ||
+  INPUT_PROBE_FLAG ||
+  WEBGL_PROBE_FLAG ||
+  REMOTE_SMOKE !== null ||
+  PROBE_KEYS_FLAG
 
 /** --no-auto-update：显式关闭启动自动升级（打包产物验收探针用——探针进程不该下载/替换自身） */
 const NO_AUTO_UPDATE_FLAG = process.argv.includes('--no-auto-update')
@@ -128,6 +180,14 @@ if (process.platform === 'linux' && process.env['CWB_NO_THROTTLE_FIX'] !== '1') 
 if (process.platform === 'linux' && process.env['CWB_OZONE'] === 'x11') {
   app.commandLine.appendSwitch('ozone-platform', 'x11')
   app.disableHardwareAcceleration()
+}
+
+// ── v2.3.0 Windows 通知归属（确认单 1.30）──────────────────────────────
+// 不设 AUMID 则 toast 不显示或显示为无来源。须早于任何窗口与 Notification 的创建（ready 前
+// 调用由 Electron 顺延到 ready 生效）。便携 zip / 开发态没有带该 AUMID 的快捷方式，通知
+// 降级为应用内面（OA-1；确认单 §10 #4 实机验证）。
+if (process.platform === 'win32') {
+  app.setAppUserModelId(WIN_APP_USER_MODEL_ID)
 }
 
 // ── 单实例锁（v1.0.7；锁键=userData，故在 userData 注入之后） ──────────
@@ -380,6 +440,248 @@ async function runInputProbe(ctx: AppContext, sink: PtyByteSink): Promise<void> 
   await ctx.removeTask(task.id, { deleteWorktree: false })
   console.log('[input-probe] OK')
   app.exit(normalized.includes('iprobe') ? 0 : 2) // exit 2 = 渲染层回显失败（复现；归一化匹配容忍光标样式空格）
+}
+
+// ── ⑦ --probe-keys：键位拦截探针（v2.3.0 S9）───────────────────────────
+
+/** 探针全程超时（app 内自守）：3 个回显进程启动 + 逐键静息等待，比 smoke 的窗口宽 */
+const PROBE_KEYS_TIMEOUT_MS = smokeWait(180_000)
+/** 探针任务数（切 tab 类动作需要多个 tab 才可观测） */
+const PROBE_TASK_COUNT = 3
+/** sink 输出的静息判定窗口：回显行与回显程序的延时清屏（约 200ms 后）都算输出 */
+const PROBE_QUIET_MS = 300
+/** 按键后判「无字节」前的最长等待（xterm 不写 → 回显程序无输出） */
+const PROBE_KEY_WAIT_MS = 800
+/** 预热键：先证明「合成键事件 → xterm → PTY → 回显 → sink」整条链活着，否则「无字节」不可信 */
+const PROBE_WARMUP_KEY = 'a'
+const PROBE_WARMUP_HEX = Buffer.from(PROBE_WARMUP_KEY, 'utf8').toString('hex')
+
+/** 页内观测脚本的返回值经 JSON 往返；不是合法 JSON 即 smokeFail（脚本被改坏时当场暴露） */
+async function evalProbeJson<T>(win: BrowserWindow, script: string, what: string): Promise<T> {
+  const raw = String(await win.webContents.executeJavaScript(script))
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    smokeFail(`${what}: unexpected script result ${JSON.stringify(raw.slice(0, 200))}`)
+  }
+}
+
+/** 等全部任务 PTY 输出静息（quietMs 内无增长）；超时返回 false，由调用方决定是否致命 */
+async function waitSinkQuiet(sink: PtyByteSink, taskIds: readonly string[], quietMs: number, timeoutMs: number): Promise<boolean> {
+  const lens = (): number => taskIds.reduce((sum, id) => sum + sink.bytes(id).length, 0)
+  const deadline = Date.now() + timeoutMs
+  let last = lens()
+  let lastAt = Date.now()
+  while (Date.now() < deadline) {
+    await sleep(50)
+    const now = lens()
+    if (now !== last) {
+      last = now
+      lastAt = Date.now()
+    } else if (Date.now() - lastAt >= quietMs) {
+      return true
+    }
+  }
+  return false
+}
+
+/** 各任务 sink 自 offsets 起的增量（按任务序拼接） */
+const sinkSince = (sink: PtyByteSink, taskIds: readonly string[], offsets: readonly number[]): string =>
+  taskIds.map((id, i) => sink.bytes(id).slice(offsets[i])).join('')
+
+/**
+ * 按键后的取证窗口：窗口内一旦有输出就等到静息（至多 hardCapMs）；始终无输出则等满 maxWaitMs。
+ * offsets 之前的内容（上一键残留、启动噪声、延时清屏的尾巴）不计入。
+ */
+async function waitProbeKeyWindow(
+  sink: PtyByteSink,
+  taskIds: readonly string[],
+  offsets: readonly number[],
+  maxWaitMs: number,
+  hardCapMs: number
+): Promise<void> {
+  const grown = (): number => taskIds.reduce((sum, id, i) => sum + Math.max(0, sink.bytes(id).length - offsets[i]), 0)
+  const deadline = Date.now() + hardCapMs
+  let last = 0
+  let lastAt = Date.now()
+  while (Date.now() < deadline) {
+    await sleep(50)
+    const now = grown()
+    if (now !== last) {
+      last = now
+      lastAt = Date.now()
+      continue
+    }
+    if (Date.now() - lastAt >= (now > 0 ? PROBE_QUIET_MS : maxWaitMs)) return
+  }
+}
+
+/**
+ * 键位拦截探针编排（判定全在 probe-keys.ts，这里只有 I/O）：建 3 个任务（启动命令已被覆盖为回显程序）
+ * → renderer 开 tab 并聚焦终端 → 预热 → 逐键 sendInputEvent，每键窗口内取回显字节 / 观测锚 / 动作终态
+ * → evaluateProbeKeys → 结果 JSON 经 stdout 标记行交给 runner → 清理 → 按结论退出（pass=0 / 否则 1）。
+ */
+async function runProbeKeys(ctx: AppContext, sink: PtyByteSink): Promise<void> {
+  // 复跑基线先校验：坏文件在起任何进程之前就失败
+  let baseline: ProbeKeysBaseline | null = null
+  if (PROBE_KEYS_COMPARE_PATH !== null) {
+    const parsed = parseProbeKeysBaseline(readFileSync(PROBE_KEYS_COMPARE_PATH, 'utf8'))
+    if (!parsed.ok) smokeFail(`invalid --compare baseline: ${parsed.error}`)
+    baseline = parsed.baseline
+  }
+
+  const win = BrowserWindow.getAllWindows()[0]
+  if (!win) smokeFail('no window for probe-keys')
+  win.focus() // sendInputEvent 要求窗口持有焦点
+
+  // renderer 先就绪再建任务：SmokeBridge 挂上 __cwbTest 即说明 React 已挂载、事件监听已订阅
+  // （任务记录靠 onTaskUpdate 广播进 renderer store——早于此创建的任务会错过）
+  const hookDeadline = Date.now() + WAIT_DATA_MS
+  let hookReady = false
+  while (Date.now() < hookDeadline && !hookReady) {
+    hookReady =
+      String(
+        await win.webContents.executeJavaScript("Boolean(window.__cwbTest && typeof window.__cwbTest.openTask === 'function')")
+      ) === 'true'
+    if (!hookReady) await sleep(200)
+  }
+  if (!hookReady) smokeFail('renderer test hook (__cwbTest.openTask) not available — is ?smoke=1 loaded?')
+
+  const projectDir = join(app.getPath('userData'), 'probe-keys-project')
+  mkdirSync(projectDir, { recursive: true })
+  const project = await ctx.addProject(projectDir)
+  const tasks: TaskRecord[] = []
+  for (let i = 1; i <= PROBE_TASK_COUNT; i++) {
+    tasks.push(await ctx.createTask(project.id, `probe-keys-${i}`, { isolation: 'shared' }))
+  }
+  const taskIds = tasks.map((t) => t.id)
+  console.log(`[probe-keys] ${taskIds.length} tasks created (launch command = probe echo program)`)
+  // 回显程序拉不起来（路径错 / node 不在 PATH）时 cmd.exe 秒退——在这里当场失败，而不是等到预热超时
+  await sleep(1000)
+  const diedAtStart = taskIds.filter((id) => !ctx.pty.isRunning(id))
+  if (diedAtStart.length > 0) {
+    smokeFail(`echo program exited immediately for ${diedAtStart.length} task(s) — check CWB_CLAUDE_CMD / node on PATH`)
+  }
+
+  // 探针环境补全（同 input-probe 先例）：main 侧建的任务不在 renderer store 的 tab 里——
+  // 经 SmokeBridge 测试钩子驱动真实 openTaskAutoResume（开 tab + 置活跃 + 聚焦终端）
+  for (const id of taskIds) {
+    const opened = String(
+      await win.webContents.executeJavaScript(
+        "(function(){var t=window.__cwbTest;if(!t||!t.openTask)return 'NO-TEST-HOOK';t.openTask(" +
+          JSON.stringify(id) +
+          ");return 'OPENED'})()"
+      )
+    )
+    if (opened !== 'OPENED') smokeFail(`open task hook: ${opened}`)
+    await sleep(400) // 终端挂载 + 自动聚焦
+  }
+  // 等 3 个终端都挂上、活跃终端的 xterm 文本域就位，再把焦点显式收到它上面
+  const readyDeadline = Date.now() + WAIT_DATA_MS
+  for (;;) {
+    const ready = await evalProbeJson<{ hosts: number; activeTextarea: boolean }>(win, PROBE_READY_JS, 'terminal readiness')
+    if (ready.hosts >= PROBE_TASK_COUNT && ready.activeTextarea) break
+    if (Date.now() >= readyDeadline) smokeFail(`terminals not mounted: ${JSON.stringify(ready)}`)
+    await sleep(200)
+  }
+  const focused = String(await win.webContents.executeJavaScript(PROBE_FOCUS_TERMINAL_JS))
+  if (focused !== 'FOCUSED') smokeFail(`focus active terminal: ${focused}`)
+
+  const key = (keyCode: string, modifiers: readonly ProbeModifier[], type: 'keyDown' | 'keyUp'): void => {
+    win.webContents.sendInputEvent({ type, keyCode, modifiers: [...modifiers] })
+  }
+  const keyEvents: Record<string, ProbeKeyEventSample> = {}
+
+  // 预热：回显进程可能还在启动（node 冷启动），未回显就隔秒重发，直到看到回显；之后多等一段静息，
+  // 让排队中的重发全部落盘，不混进第一个探针键的窗口
+  const warmupOffsets = taskIds.map((id) => sink.bytes(id).length)
+  const warmupDeadline = Date.now() + WAIT_DATA_MS
+  let warmupHex = ''
+  while (warmupHex === '' && Date.now() < warmupDeadline) {
+    await win.webContents.executeJavaScript(PROBE_ARM_KEYDOWN_JS)
+    key(PROBE_WARMUP_KEY.toUpperCase(), [], 'keyDown')
+    await sleep(30)
+    key(PROBE_WARMUP_KEY.toUpperCase(), [], 'keyUp')
+    const retryAt = Date.now() + 1000
+    while (Date.now() < retryAt && warmupHex === '') {
+      await sleep(50)
+      warmupHex = extractProbeHex(sinkSince(sink, taskIds, warmupOffsets)).hex
+    }
+  }
+  const warmupSample = await evalProbeJson<ProbeKeyEventSample | null>(win, PROBE_READ_KEYDOWN_JS, 'warm-up keydown sample')
+  if (warmupSample === null) smokeFail('warm-up keydown never reached the page (sendInputEvent not delivered?)')
+  keyEvents[`warmup:${PROBE_WARMUP_KEY}`] = warmupSample
+  if (!warmupHex.split(' ').every((h) => h === PROBE_WARMUP_HEX)) {
+    smokeFail(
+      `warm-up key "${PROBE_WARMUP_KEY}" echoed ${JSON.stringify(warmupHex)}, expected "${PROBE_WARMUP_HEX}" (xterm → PTY → echo path broken)`
+    )
+  }
+  await waitSinkQuiet(sink, taskIds, 1000, 10_000)
+
+  const notes: string[] = [`warmup ${PROBE_WARMUP_KEY} → ${warmupHex}`]
+  const partialEchoes: string[] = []
+  const results: ProbeKeyResult[] = []
+  for (const def of PROBE_KEYS) {
+    // 上一键若把焦点带离终端（开了浮层等）：收回焦点再测，并留痕
+    const pre = await evalProbeJson<ProbePageState>(win, PROBE_READ_STATE_JS, 'read page state')
+    if (!pre.termFocused) {
+      const again = String(await win.webContents.executeJavaScript(PROBE_FOCUS_TERMINAL_JS))
+      if (again !== 'FOCUSED') smokeFail(`re-focus terminal before ${def.key}: ${again}`)
+      notes.push(`focus-restored-before:${def.key}`)
+    }
+    await waitSinkQuiet(sink, taskIds, PROBE_QUIET_MS, 10_000)
+    const offsets = taskIds.map((id) => sink.bytes(id).length)
+    const before = await evalProbeJson<ProbePageState>(win, PROBE_READ_STATE_JS, 'read page state')
+
+    await win.webContents.executeJavaScript(PROBE_ARM_KEYDOWN_JS)
+    key(def.keyCode, def.modifiers, 'keyDown')
+    await sleep(30)
+    key(def.keyCode, def.modifiers, 'keyUp')
+    await waitProbeKeyWindow(sink, taskIds, offsets, PROBE_KEY_WAIT_MS, 5_000)
+
+    const deltas = taskIds.map((id, i) => sink.bytes(id).slice(offsets[i]))
+    if (deltas.filter((d) => d !== '').length > 1) notes.push(`multi-task-output:${def.key} (bytes concatenated in task order)`)
+    const extracted = extractProbeHex(deltas.join(''))
+    if (extracted.partial > 0) partialEchoes.push(def.key)
+    const after = await evalProbeJson<ProbePageState>(win, PROBE_READ_STATE_JS, 'read page state')
+    const sample = await evalProbeJson<ProbeKeyEventSample | null>(win, PROBE_READ_KEYDOWN_JS, `keydown sample ${def.key}`)
+    // sample 为 null = 键事件没到页面：不写入 keyEvents，evaluateProbeKeys 会据此判失败
+    if (sample !== null) keyEvents[def.key] = sample
+    const { activeTabTestId, ...appAction } = after
+    results.push({ key: def.key, ptyBytesHex: extracted.hex, appAction, activeTabTestId })
+    const changed = diffProbeAppAction(before, after)
+    if (changed.length > 0) notes.push(`app-action:${def.key}: ${changed.join(', ')}`)
+    console.log(`[probe-keys] ${def.key.padEnd(15)} bytes=${extracted.hex === '' ? 'none' : extracted.hex} app-action=${changed.join(',') || 'none'}`)
+    const dead = taskIds.filter((id) => !ctx.pty.isRunning(id))
+    if (dead.length > 0) smokeFail(`echo process exited during ${def.key}: ${dead.join(', ')}`)
+  }
+
+  const result: ProbeKeysResult = {
+    keys: results,
+    verdict: 'fail',
+    failures: [],
+    meta: {
+      platform: process.platform,
+      at: new Date().toISOString(),
+      notes: [...notes, ...buildProbeReferenceNotes({ keys: results })],
+      keyEvents,
+      ...(partialEchoes.length > 0 ? { partialEchoes } : {})
+    }
+  }
+  const evaluation = evaluateProbeKeys(result, baseline)
+  result.verdict = evaluation.verdict
+  result.failures = evaluation.failures
+  console.log(`[probe-keys] ${baseline === null ? 'baseline' : 'compare'} verdict=${result.verdict}`)
+  for (const n of result.meta.notes) console.log(`[probe-keys] ${n}`)
+  for (const f of evaluation.failures) console.error(`[probe-keys] FAIL: ${f}`)
+  // 结果先交给 runner（清理阶段若抛错，测量结果不丢），再清理
+  console.log(PROBE_KEYS_RESULT_PREFIX + JSON.stringify(result))
+  for (const t of tasks) {
+    await ctx.stopTask(t.id)
+    await waitPtyDead(ctx, t.id)
+    await ctx.removeTask(t.id, { deleteWorktree: false })
+  }
+  app.exit(evaluation.verdict === 'pass' ? 0 : 1)
 }
 
 async function runSmoke(ctx: AppContext): Promise<void> {
@@ -895,6 +1197,95 @@ let currentCtx: AppContext | null = null
  */
 const crashLog = new CrashLogger(join(app.getPath('userData'), 'cwb-crash.log'))
 
+// ── v2.3.0 注意力表面：托盘计数 / 两态角标 / 标题前缀 / 桌面提醒依赖（确认单 1.12–1.36）──
+
+/**
+ * 末次待答复计数（装配点 A-5）。托盘是异步建成的：建成前到达的 onAttentionChange 先缓存在
+ * 这里，建成后与运行数一起作种子——建好前到达的待答复不能一直是 0。
+ */
+let lastAwaiting = 0
+
+/** 窗口基础标题 = src/renderer/index.html 的 <title>（renderer 不改 document.title） */
+const WINDOW_BASE_TITLE = 'SSH Workbench'
+
+/**
+ * 标题前缀兜底（确认单 1.34）：仅当托盘不可用且有待答复时标题变为 `(N) SSH Workbench`
+ * ——标题在任务栏与 Alt+Tab 可见，是托盘之外成本最低的提示面；只含计数（1.35）。
+ */
+const applyWindowTitle = (): void => {
+  const win = mainWindow
+  if (win === null || win.isDestroyed()) return
+  win.setTitle(titleWithPrefix(WINDOW_BASE_TITLE, lastAwaiting, trayHandle !== null))
+}
+
+/** 待答复计数变化的唯一入口：缓存 + 托盘 + 标题（两处 createAppContext 调用都接它） */
+const onAttentionChange = (c: { awaiting: number }): void => {
+  lastAwaiting = c.awaiting
+  trayHandle?.setAwaitingCount(c.awaiting)
+  applyWindowTitle()
+}
+
+/**
+ * 关窗是否走托盘：设置=托盘常驻 **且** 托盘句柄存在。存量缺陷：托盘创建失败后关窗仍走
+ * 「隐藏」——窗口消失、进程常驻、无法从托盘找回；句柄为空时放行真关闭（shouldCloseToTray）。
+ */
+const closeToTrayNow = (): boolean =>
+  shouldCloseToTray({
+    trayAvailable: trayHandle !== null,
+    closeToTray: currentCtx?.appSettings.get().closeToTray !== false
+  })
+
+/** 主窗口的实时引用（晚绑定：activate / 通知点击都会重建窗口；已销毁视为不存在） */
+const liveMainWindow = (): BrowserWindow | null => {
+  const win = mainWindow
+  return win !== null && !win.isDestroyed() ? win : null
+}
+
+/**
+ * 桌面提醒的窗口探针（确认单 1.21 / 1.25 / 1.26）。窗口不存在 / 已销毁时一律「未聚焦、未最小化、
+ * 不可见、非全屏」——人此刻看不到应用，通知器照常提醒。
+ */
+const windowStateProbe: WindowStateProbe = {
+  isFocused: () => liveMainWindow()?.isFocused() ?? false,
+  isMinimized: () => liveMainWindow()?.isMinimized() ?? false,
+  isVisible: () => liveMainWindow()?.isVisible() ?? false,
+  isFullScreen: () => liveMainWindow()?.isFullScreen() ?? false,
+  // 同 tray.ts 的 show()：还原 / 显示 / 聚焦；窗口已销毁则重建（同 activate 的做法）
+  revealWindow: () => {
+    let win = liveMainWindow()
+    if (win === null) mainWindow = win = createWindow()
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
+}
+
+/**
+ * 桌面提醒依赖（通知器本体在 createAppContext 内构造，未注入 notificationFactory 即不发）。
+ * 工厂只在正常模式且系统支持通知时注入——冒烟 / 探针路径因此零触碰真实通知；log 只留元数据
+ * （通知器在两种时机调用：系统通知发送失败、兜底路径吞错——消息都是元数据码）。
+ */
+const desktopNotifyDeps = (): DesktopNotifyDeps => {
+  const deps: DesktopNotifyDeps = {
+    windowState: windowStateProbe,
+    log: (detail) => crashLog.log({ event: 'desktop-notify', detail })
+  }
+  if (!isSmokeRun && Notification.isSupported()) {
+    deps.notificationFactory = (input) => {
+      const notification = new Notification({ title: input.title, body: input.body })
+      return {
+        // Electron 的 on 按事件名各有重载，联合类型不能直接透传
+        on: (event, cb) => {
+          if (event === 'click') void notification.on('click', cb)
+          else void notification.on('failed', cb)
+        },
+        show: () => notification.show()
+      }
+    }
+  }
+  return deps
+}
+
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     autoHideMenuBar: true,
@@ -909,7 +1300,8 @@ function createWindow(): BrowserWindow {
 
   // v0.5⑥：close 拦截（preventDefault + hide），任务 PTY 后台续跑；activate 重建的窗口同样接上
   // v0.9⑧：关闭按钮行为按设置分流（托盘常驻/直接退出）
-  attachCloseToTray(win, () => isQuitting, () => currentCtx?.appSettings.get().closeToTray !== false)
+  // v2.3.0：托盘句柄不存在时恒放行真关闭（否则窗口消失、进程常驻、无法找回）
+  attachCloseToTray(win, () => isQuitting, closeToTrayNow)
 
   // v1.1.0 渲染进程崩溃取证：主进程默认不断言（实测崩溃后仍存活），但用户视角
   // 是"窗口消失=应用没了"。记录事件供诊断；托盘常驻下应用仍可从托盘恢复。
@@ -918,7 +1310,11 @@ function createWindow(): BrowserWindow {
       event: 'render-process-gone',
       detail: `reason=${details.reason} exitCode=${details.exitCode}`
     })
+    // v2.3.0：渲染进程没了 → 前台任务不残留（新页面尚未上报前，旧前台任务的待答复通知会被误抑制）
+    currentCtx?.desktopNotify.setForeground(null)
   })
+  // v2.3.0：渲染进程重载同理——每次开始加载都清前台任务
+  win.webContents.on('did-start-loading', () => currentCtx?.desktopNotify.setForeground(null))
   win.webContents.on('unresponsive', () => {
     crashLog.log({ event: 'renderer-unresponsive' })
   })
@@ -940,8 +1336,9 @@ function createWindow(): BrowserWindow {
       })
   })
 
-  // --smoke / --smoke-input：URL query ?smoke=1 通知 renderer 进入冒烟回执模式（零契约改动）
-  const smokeQuery = SMOKE_FLAG || INPUT_PROBE_FLAG || WEBGL_PROBE_FLAG
+  // --smoke / --smoke-input / --probe-keys：URL query ?smoke=1 通知 renderer 进入冒烟回执模式（零契约改动）；
+  // --probe-keys 需要 SmokeBridge 挂的 __cwbTest.openTask 钩子来开 tab
+  const smokeQuery = SMOKE_FLAG || INPUT_PROBE_FLAG || WEBGL_PROBE_FLAG || PROBE_KEYS_FLAG
   if (process.env['ELECTRON_RENDERER_URL']) {
     const url = process.env['ELECTRON_RENDERER_URL']
     void win.loadURL(smokeQuery ? `${url}?smoke=1` : url)
@@ -965,6 +1362,16 @@ const runningCountOf = (ctx: AppContext | null): number =>
 
 app.whenReady().then(async () => {
   if (!gotSingleLock) return // v1.0.7 第二实例：不建窗口/托盘，等 initSingleInstance 的 exit(0) 生效
+  // v2.3.0 S9：探针的启动命令覆盖必须先于首个 spawnClaude 生效。缺省、非绝对路径或文件不存在一律
+  // 拒绝——否则 3 个任务会真的拉起 claude 并被探针逐键敲击
+  if (PROBE_KEYS_FLAG) {
+    if (PROBE_KEYS_CLAUDE_CMD === '' || !isAbsolute(PROBE_KEYS_CLAUDE_CMD) || !existsSync(PROBE_KEYS_CLAUDE_CMD)) {
+      console.error('[probe-keys] FAIL: CWB_CLAUDE_CMD must be an existing absolute path (refusing to run against the real claude)')
+      app.exit(1)
+      return
+    }
+    setProbeClaudeCommandOverride(PROBE_KEYS_CLAUDE_CMD)
+  }
   crashLog.log({ event: 'app-ready', detail: `version=${app.getVersion()} pid=${process.pid}` })
   // v1.1.0 未捕获异常取证（异常导致进程退出时留下最后一笔）
   process.on('uncaughtException', (err) => {
@@ -980,6 +1387,8 @@ app.whenReady().then(async () => {
   // v1.2.0 语言变更：托盘菜单/退出确认文案随 AppSettings.language 刷新
   // （appSettings 变更已写入 language.ts 的进程级语言，这里只需令托盘重建菜单）
   const syncTrayLanguage = (): void => trayHandle?.setLanguage(mainLanguage())
+  // v2.3.0（装配点 A-5）：两处调用都接 onAttentionChange（托盘计数 / 标题前缀）与 desktopNotify
+  // （冒烟 / 探针路径下不注入通知工厂——通知器未注入即不发，见 desktopNotifyDeps）
   currentCtx = registerIpcHandlers(
     isSmokeRun
       ? createAppContext({
@@ -992,7 +1401,9 @@ app.whenReady().then(async () => {
           }),
           onPtyData: sink.onPtyData,
           onTaskUpdate: refreshTrayCount,
-          onSettingsChange: syncTrayLanguage
+          onSettingsChange: syncTrayLanguage,
+          onAttentionChange,
+          desktopNotify: desktopNotifyDeps()
         })
       : createAppContext({
           connection: createSshConnectionStack({
@@ -1001,7 +1412,9 @@ app.whenReady().then(async () => {
             onLog: broadcastRemoteServerLog
           }),
           onTaskUpdate: refreshTrayCount,
-          onSettingsChange: syncTrayLanguage
+          onSettingsChange: syncTrayLanguage,
+          onAttentionChange,
+          desktopNotify: desktopNotifyDeps()
         })
   )
   const win = createWindow()
@@ -1012,8 +1425,14 @@ app.whenReady().then(async () => {
   win.webContents.once('did-finish-load', () => {
     if (!isSmokeRun) return // 正常模式：窗口常驻，无冒烟编排
     // 冒烟全程超时守卫（仅冒烟模式启用；成功路径由编排方清算）。
-    // --smoke-remote 全链含 server 推送安装/真实 claude/断连重连，窗口按相位放宽
-    const guardMs = REMOTE_SMOKE === null ? SMOKE_TIMEOUT_MS : REMOTE_SMOKE === 'a' ? smokeWait(300_000) : smokeWait(180_000)
+    // --smoke-remote 全链含 server 推送安装/真实 claude/断连重连，窗口按相位放宽；--probe-keys 逐键静息等待
+    const guardMs = REMOTE_SMOKE === null
+      ? PROBE_KEYS_FLAG
+        ? PROBE_KEYS_TIMEOUT_MS
+        : SMOKE_TIMEOUT_MS
+      : REMOTE_SMOKE === 'a'
+      ? smokeWait(300_000)
+      : smokeWait(180_000)
     const guard = setTimeout(() => {
       console.error(`[smoke] FAIL: global ${guardMs}ms timeout exceeded`)
       app.exit(1)
@@ -1023,6 +1442,8 @@ app.whenReady().then(async () => {
         ? REMOTE_SMOKE === 'a'
           ? runSmokeRemoteA(currentCtx!, sink)
           : runSmokeRemoteB(currentCtx!)
+        : PROBE_KEYS_FLAG
+        ? runProbeKeys(currentCtx!, sink)
         : WEBGL_PROBE_FLAG
         ? runWebglProbe(currentCtx!)
         : INPUT_PROBE_FLAG
@@ -1045,13 +1466,32 @@ app.whenReady().then(async () => {
   })
 
   void (async () => {
-    trayHandle = await setupTray({
-      win,
-      runningCount: () => runningCountOf(currentCtx),
-      language: mainLanguage,
-      markQuitOrigin: () => crashLog.markOrigin('tray-quit')
-    })
-    trayHandle.setRunningCount(runningCountOf(currentCtx))
+    let handle: TrayHandle
+    try {
+      handle = await setupTray({
+        win,
+        runningCount: () => runningCountOf(currentCtx),
+        language: mainLanguage,
+        markQuitOrigin: () => crashLog.markOrigin('tray-quit'),
+        // 装配点 A-6：菜单首项（待答复 N · 运行中 M）→ renderer 落到收件箱（taskId=null）
+        onOpenInbox: () => broadcastNotifyOpen(null)
+      })
+    } catch (err) {
+      // v2.3.0：托盘创建失败不再让进程「无窗口常驻」——句柄保持 null（关窗走真关闭，见
+      // shouldCloseToTray），待答复改由窗口标题前缀兜底。只记元数据（错误名与系统消息）。
+      trayHandle = null
+      crashLog.log({
+        event: 'tray-setup-failed',
+        detail: err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+      })
+      applyWindowTitle()
+      return
+    }
+    trayHandle = handle
+    // 种子：建成前到达的待答复变化缓存在 lastAwaiting，运行数照旧取当前值
+    handle.setAwaitingCount(lastAwaiting)
+    handle.setRunningCount(runningCountOf(currentCtx))
+    applyWindowTitle() // 托盘可用 → 撤掉可能已加上的标题前缀
   })()
 
   // v1.2.1 自动升级：正常模式启动即检查 → 有新版本后台下载 → 无运行任务（且过启动宽限期）
@@ -1071,10 +1511,11 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => {
   // v1.1.0 托盘驻留修正：closeToTray=true 时窗口消失不得退出应用（用户看不到任何
   // 提示就"突然退出"）——用户在托盘/设置里明确选过"最小化到托盘"，语义是应用常驻。
-  // 只有 ①真退出流程中（isQuitting）或 ②设置=直接退出 时才 quit。
+  // 只有 ①真退出流程中（isQuitting）、②设置=直接退出，或 ③托盘句柄不存在（v2.3.0：没有托盘
+  // 就无处可还原，隐藏等于丢窗口——此时按真关闭退出）才 quit。
   if (process.platform === 'darwin') return
   if (isQuitting) return
-  if (currentCtx?.appSettings.get().closeToTray !== false) {
+  if (closeToTrayNow()) {
     crashLog.log({ event: 'window-all-closed', detail: '托盘驻留：保持进程存活，等待用户从托盘恢复' })
     return
   }

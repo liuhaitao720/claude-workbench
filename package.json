@@ -11,6 +11,7 @@
     "test": "vitest run",
     "smoke": "node scripts/smoke/run-smoke.mjs",
     "smoke:recovery": "node scripts/smoke/run-recovery.mjs",
+    "probe:keys": "node tools/probe-keys.mjs",
     "build:server": "node tools/build-server.mjs",
     "pack": "electron-builder --dir",
     "pack:full": "npm run build && node scripts/package-verify/run-full-pack.mjs",

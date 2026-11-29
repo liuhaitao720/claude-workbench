@@ -144,6 +144,20 @@ export function invalidateClaudePathCache(): void {
   invalidatePlatformDiscovery()
 }
 
+/**
+ * v2.3.0 S9 键位拦截探针的启动命令覆盖（模块级开关，进程内全局）。
+ * 只影响 PtyManager.spawnClaude：有覆盖时直接用它取启动命令，否则照旧 resolveClaudeCommand()。
+ * resolveClaudeCommand() 本身一字不动——CliRunner（cli-runner.ts 直调）与 --smoke 都依赖它，不能被
+ * 探针影响；远程任务不经 PtyManager.spawnClaude，天然无关。
+ * 唯一调用方是 main.ts 的 --probe-keys 分支（环境变量 CWB_CLAUDE_CMD → 本开关），生产路径恒为 null；
+ * 传 null 即复位。值原样交给 spawn（含空格的路径不加引号——加引号由 node-pty 命令行拼接处负责）。
+ */
+let probeClaudeCommandOverride: string | null = null
+
+export function setProbeClaudeCommandOverride(cmd: string | null): void {
+  probeClaudeCommandOverride = cmd
+}
+
 export interface PtyManagerCallbacks {
   onData: (event: PtyDataEvent) => void
   /** exitCode 透传（v2.2.0 推送文案：0=完成，非 0=异常） */
@@ -176,6 +190,7 @@ export class PtyManager implements PtyBackend {
    * CreateProcess 直接解析）；linux 直 spawn 二进制（execvp 语义，npm 装的
    * `#!/usr/bin/env node` shebang 脚本可直接执行——env 经 buildClaudeEnv 已含增强 PATH）。
    * v1.4 providerEnv：任务/默认 provider 的 ANTHROPIC_* 注入（见 buildClaudeEnv）。
+   * v2.3.0 S9：探针覆盖优先（setProbeClaudeCommandOverride；生产路径恒为 null → 行为不变）。
    */
   async spawnClaude(
     taskId: string,
@@ -183,7 +198,7 @@ export class PtyManager implements PtyBackend {
     cwd: string,
     providerEnv?: Record<string, string>
   ): Promise<void> {
-    const claudeCmd = await resolveClaudeCommand()
+    const claudeCmd = probeClaudeCommandOverride ?? (await resolveClaudeCommand())
     if (IS_WIN) {
       this.spawn(taskId, 'cmd.exe', ['/c', claudeCmd, ...claudeArgs], cwd, providerEnv)
       return

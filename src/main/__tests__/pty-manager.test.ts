@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,7 +7,9 @@ import {
   buildClaudeEnv,
   buildNewSessionArgs,
   buildResumeArgs,
-  pickClaudePaths
+  pickClaudePaths,
+  resolveClaudeCommand,
+  setProbeClaudeCommandOverride
 } from '../pty-manager'
 import { pickClaudePathsFor } from '../platform'
 
@@ -250,5 +252,62 @@ describe('PtyManager（真实 node-pty）', () => {
         /* EBUSY 残留 temp 目录，无害 */
       }
     }
+  })
+})
+
+// ── v2.3.0 S9 键位拦截探针：启动命令覆盖缝 ──────────────────────────────
+// 覆盖只影响 PtyManager.spawnClaude；resolveClaudeCommand()（CliRunner / --smoke 直调）不受影响。
+// 不起真实进程：spawn 用实例桩截获（file / args / cwd / providerEnv 原样记录）。
+
+describe('setProbeClaudeCommandOverride（v2.3.0 S9 探针注入缝）', () => {
+  const IS_WIN = process.platform === 'win32'
+  /** 哨兵带空格：覆盖值必须原样传到 spawn（含空格路径的加引号由 node-pty 命令行拼接处负责，缝内不改写） */
+  const SENTINEL = 'X:\\probe override-sentinel\\probe-keys-echo.cmd'
+  const ARGS = ['--session-id', 'U-override', '-n', 'probe-keys-1']
+  const stubbed = (): { mgr: PtyManager; spawn: ReturnType<typeof vi.spyOn> } => {
+    const mgr = new PtyManager({ onData: () => {}, onExit: () => {} })
+    return { mgr, spawn: vi.spyOn(mgr, 'spawn').mockImplementation(() => {}) }
+  }
+  /** 期望 spawn 收到的调用参数（win 经 cmd.exe /c 包装，其它平台直 spawn） */
+  const expectedCall = (taskId: string, cmd: string, cwd: string, providerEnv?: Record<string, string>): unknown[] =>
+    IS_WIN
+      ? [taskId, 'cmd.exe', ['/c', cmd, ...ARGS], cwd, providerEnv]
+      : [taskId, cmd, [...ARGS], cwd, providerEnv]
+
+  afterEach(() => {
+    setProbeClaudeCommandOverride(null) // 模块级开关：逐例复位，不外溢到其它用例
+  })
+
+  it('① 未设覆盖：spawnClaude 的启动命令仍走 resolveClaudeCommand() 原路径（逐字一致）', async () => {
+    setProbeClaudeCommandOverride(null)
+    const { mgr, spawn } = stubbed()
+    const cwd = process.cwd()
+    await mgr.spawnClaude('t-override', [...ARGS], cwd)
+    const resolved = await resolveClaudeCommand()
+    expect(resolved).not.toBe(SENTINEL)
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn.mock.calls[0]).toEqual(expectedCall('t-override', resolved, cwd, undefined))
+  })
+
+  it('② 设了覆盖：spawnClaude 用覆盖值（含空格路径原样传递；claudeArgs / cwd / providerEnv 照旧）', async () => {
+    setProbeClaudeCommandOverride(SENTINEL)
+    const { mgr, spawn } = stubbed()
+    const providerEnv = { ANTHROPIC_MODEL: 'probe-model' }
+    await mgr.spawnClaude('t-override', [...ARGS], 'D:\\probe cwd', providerEnv)
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn.mock.calls[0]).toEqual(expectedCall('t-override', SENTINEL, 'D:\\probe cwd', providerEnv))
+  })
+
+  it('③ 覆盖不影响 resolveClaudeCommand() 的返回值；置回 null 后 spawnClaude 恢复原路径', async () => {
+    const before = await resolveClaudeCommand()
+    setProbeClaudeCommandOverride(SENTINEL)
+    expect(await resolveClaudeCommand()).toBe(before)
+    expect(await resolveClaudeCommand()).not.toBe(SENTINEL)
+
+    setProbeClaudeCommandOverride(null)
+    const { mgr, spawn } = stubbed()
+    const cwd = process.cwd()
+    await mgr.spawnClaude('t-override', [...ARGS], cwd)
+    expect(spawn.mock.calls[0]).toEqual(expectedCall('t-override', before, cwd, undefined))
   })
 })

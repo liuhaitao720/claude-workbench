@@ -1,0 +1,475 @@
+{
+  "keys": [
+    {
+      "key": "Ctrl+K",
+      "ptyBytesHex": "0b",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+Shift+P",
+      "ptyBytesHex": "",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+Tab",
+      "ptyBytesHex": "09",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+Shift+Tab",
+      "ptyBytesHex": "1b 5b 5a",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+1",
+      "ptyBytesHex": "",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+3",
+      "ptyBytesHex": "1b",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+9",
+      "ptyBytesHex": "",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+/",
+      "ptyBytesHex": "",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Alt+W",
+      "ptyBytesHex": "1b 77",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+W",
+      "ptyBytesHex": "17",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+B",
+      "ptyBytesHex": "02",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+N",
+      "ptyBytesHex": "0e",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+F",
+      "ptyBytesHex": "06",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+Shift+D",
+      "ptyBytesHex": "",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+Shift+S",
+      "ptyBytesHex": "",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": false,
+        "termFocused": true
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    },
+    {
+      "key": "Ctrl+Shift+F",
+      "ptyBytesHex": "",
+      "appAction": {
+        "gitActive": false,
+        "reviewActive": false,
+        "sshActive": false,
+        "activeTaskId": "e8187868-6f03-4db1-80c5-e46bc064f5f3",
+        "openTaskIds": [
+          "7dda186c-4e02-4435-a0ac-f9869b2b22a6",
+          "3016e63c-e01e-430e-bd05-e5aa5218900d",
+          "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+        ],
+        "searchOpen": true,
+        "termFocused": false
+      },
+      "activeTabTestId": "e8187868-6f03-4db1-80c5-e46bc064f5f3"
+    }
+  ],
+  "verdict": "pass",
+  "failures": [],
+  "meta": {
+    "platform": "win32",
+    "at": "2026-11-29T10:13:05.096Z",
+    "notes": [
+      "warmup a → 61",
+      "app-action:Ctrl+Shift+F: searchOpen=true, termFocused=false",
+      "ref-match: Ctrl+K, Ctrl+Shift+P, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1, Ctrl+3, Ctrl+9, Ctrl+/, Alt+W, Ctrl+W, Ctrl+B, Ctrl+N, Ctrl+F, Ctrl+Shift+D, Ctrl+Shift+S, Ctrl+Shift+F"
+    ],
+    "keyEvents": {
+      "warmup:a": {
+        "key": "a",
+        "code": "KeyA",
+        "ctrlKey": false,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+K": {
+        "key": "k",
+        "code": "KeyK",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+Shift+P": {
+        "key": "P",
+        "code": "KeyP",
+        "ctrlKey": true,
+        "shiftKey": true,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": false
+      },
+      "Ctrl+Tab": {
+        "key": "Tab",
+        "code": "Tab",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+Shift+Tab": {
+        "key": "Tab",
+        "code": "Tab",
+        "ctrlKey": true,
+        "shiftKey": true,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+1": {
+        "key": "1",
+        "code": "Digit1",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": false
+      },
+      "Ctrl+3": {
+        "key": "3",
+        "code": "Digit3",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+9": {
+        "key": "9",
+        "code": "Digit9",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": false
+      },
+      "Ctrl+/": {
+        "key": "/",
+        "code": "Slash",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": false
+      },
+      "Alt+W": {
+        "key": "w",
+        "code": "KeyW",
+        "ctrlKey": false,
+        "shiftKey": false,
+        "altKey": true,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+W": {
+        "key": "w",
+        "code": "KeyW",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+B": {
+        "key": "b",
+        "code": "KeyB",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+N": {
+        "key": "n",
+        "code": "KeyN",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+F": {
+        "key": "f",
+        "code": "KeyF",
+        "ctrlKey": true,
+        "shiftKey": false,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": true
+      },
+      "Ctrl+Shift+D": {
+        "key": "D",
+        "code": "KeyD",
+        "ctrlKey": true,
+        "shiftKey": true,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": false
+      },
+      "Ctrl+Shift+S": {
+        "key": "S",
+        "code": "KeyS",
+        "ctrlKey": true,
+        "shiftKey": true,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": false
+      },
+      "Ctrl+Shift+F": {
+        "key": "F",
+        "code": "KeyF",
+        "ctrlKey": true,
+        "shiftKey": true,
+        "altKey": false,
+        "metaKey": false,
+        "target": "TEXTAREA",
+        "defaultPrevented": false
+      }
+    }
+  }
+}

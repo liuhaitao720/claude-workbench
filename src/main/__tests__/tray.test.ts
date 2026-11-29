@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
+import { translate } from '../../shared/i18n'
+import { PLACEHOLDER_ICON_DATA_URL, pickTrayIcon } from '../tray-badge'
 
 /**
  * v0.5⑥ 托盘/关窗最小化单测：vi.mock electron（Tray/Menu/dialog/app/nativeImage
@@ -11,6 +13,8 @@ const h = vi.hoisted(() => {
     trayInstances: [] as Array<{
       setToolTipCalls: string[]
       contextMenu: unknown
+      /** 图像序列（v2.3.0 两态图标）：首项 = 构造时传入的图标，其后为每次 setImage */
+      images: unknown[]
       clickCbs: Array<(...a: unknown[]) => void>
       doubleClickCbs: Array<(...a: unknown[]) => void>
       destroyed: boolean
@@ -38,21 +42,27 @@ vi.mock('electron', () => ({
       return { template }
     }
   },
-  nativeImage: { createFromDataURL: vi.fn(() => ({ width: 32, height: 32 })) },
+  // 返回带 dataUrl 标记的对象：用例据此断言托盘此刻显示的是哪一张图（两态图标）
+  nativeImage: { createFromDataURL: vi.fn((dataUrl: string) => ({ width: 32, height: 32, dataUrl })) },
   Tray: class {
     readonly setToolTipCalls: string[] = []
     contextMenu: unknown = null
+    readonly images: unknown[] = []
     readonly clickCbs: Array<(...a: unknown[]) => void> = []
     readonly doubleClickCbs: Array<(...a: unknown[]) => void> = []
     destroyed = false
-    constructor(_image: unknown) {
+    constructor(image: unknown) {
       h.trayInstances.push(this)
+      this.images.push(image)
     }
     setContextMenu(menu: unknown): void {
       this.contextMenu = menu
     }
     setToolTip(text: string): void {
       this.setToolTipCalls.push(text)
+    }
+    setImage(image: unknown): void {
+      this.images.push(image)
     }
     on(event: string, cb: (...a: unknown[]) => void): this {
       if (event === 'click') this.clickCbs.push(cb)
@@ -65,11 +75,17 @@ vi.mock('electron', () => ({
   }
 }))
 
-import { attachCloseToTray, setupTray, trayTooltip } from '../tray'
+import {
+  attachCloseToTray,
+  setupTray,
+  shouldCloseToTray,
+  titleWithPrefix,
+  trayTooltip
+} from '../tray'
 
 /** 假窗口（记录 on/close/hide/show，可手动派发事件；缺省可见、未销毁） */
 function fakeWindow(
-  overrides: { visible?: boolean } = {}
+  overrides: { visible?: boolean; minimized?: boolean; calls?: string[] } = {}
 ): {
   win: BrowserWindow
   events: Map<string, Array<(e: { preventDefault: () => void }) => void>>
@@ -86,10 +102,10 @@ function fakeWindow(
       events.set(event, list)
     },
     hide: () => void (hidden += 1),
-    show: () => void (shown += 1),
-    focus: () => {},
-    isMinimized: () => false,
-    restore: () => {},
+    show: () => void ((shown += 1), overrides.calls?.push('show')),
+    focus: () => overrides.calls?.push('focus'),
+    isMinimized: () => overrides.minimized ?? false,
+    restore: () => overrides.calls?.push('restore'),
     isDestroyed: () => false,
     isVisible: () => overrides.visible ?? true
   } as unknown as BrowserWindow
@@ -260,5 +276,180 @@ describe('setupTray（菜单/还原/退出确认/tooltip）', () => {
     await vi.waitFor(() => expect(h.dialogCalls.length).toBe(dialogBefore + 1))
     expect(h.dialogCalls.at(-1)?.message).toBe('2 task(s) still running')
     expect(h.dialogCalls.at(-1)?.detail).toContain('Quit anyway?')
+  })
+})
+
+// ── v2.3.0 托盘待答复计数 / 两态图标 / 菜单首项（确认单 1.32 / 1.33；装配点 A-5 / A-6）──
+describe('setupTray：待答复计数与两态图标', () => {
+  /** 最近一次建的托盘此刻显示的图（images 末项）的 data URL */
+  const shownIconUrl = (): unknown =>
+    (h.trayInstances.at(-1)?.images.at(-1) as { dataUrl?: string } | undefined)?.dataUrl
+
+  /** 最近一次建的托盘实例（未建即判红） */
+  const lastTray = () => {
+    const tray = h.trayInstances.at(-1)
+    if (!tray) throw new Error('tray not created')
+    return tray
+  }
+
+  const clickItem = (label: string): void => void (menuItem(label)['click'] as () => void)()
+
+  it('setAwaitingCount(2)：tooltip = tray.tooltipAwaiting、菜单首项 = tray.attention、图标换成角标图', async () => {
+    const { win } = fakeWindow()
+    const handle = await setupTray({ win, runningCount: () => 1 })
+    const tray = lastTray()
+    // 初态：无待答复 → 占位图（开发态的常态图标）+ 既有 tooltip
+    expect(shownIconUrl()).toBe(PLACEHOLDER_ICON_DATA_URL)
+    expect(tray.setToolTipCalls.at(-1)).toBe(trayTooltip(1))
+
+    handle.setAwaitingCount(2)
+    expect(tray.setToolTipCalls.at(-1)).toBe(translate('zh', 'tray.tooltipAwaiting', { running: 1, awaiting: 2 }))
+    expect(tray.setToolTipCalls.at(-1)).toContain('2 个待答复')
+    const template = h.menuTemplates.at(-1) ?? []
+    expect(template[0]?.['label']).toBe(translate('zh', 'tray.attention', { awaiting: 2, running: 1 }))
+    expect(template.map((i) => i['label'])).toEqual([
+      translate('zh', 'tray.attention', { awaiting: 2, running: 1 }),
+      '显示 SSH Workbench',
+      undefined, // separator
+      '退出（结束所有任务）'
+    ])
+    // 两态图标：常态 → 角标图
+    expect(shownIconUrl()).toBe(pickTrayIcon(1))
+    expect(shownIconUrl()).not.toBe(PLACEHOLDER_ICON_DATA_URL)
+  })
+
+  it('点击菜单首项：还原 / 显示 / 聚焦窗口，然后才调 onOpenInbox', async () => {
+    const calls: string[] = []
+    const { win } = fakeWindow({ minimized: true, calls })
+    const onOpenInbox = vi.fn(() => void calls.push('inbox'))
+    const handle = await setupTray({ win, runningCount: () => 0, onOpenInbox })
+    handle.setAwaitingCount(2)
+
+    clickItem(translate('zh', 'tray.attention', { awaiting: 2, running: 0 }))
+    expect(calls).toEqual(['restore', 'show', 'focus', 'inbox'])
+    expect(onOpenInbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('未注入 onOpenInbox：点击首项只显示窗口，不抛错', async () => {
+    const calls: string[] = []
+    const { win } = fakeWindow({ calls })
+    const handle = await setupTray({ win, runningCount: () => 0 })
+    handle.setAwaitingCount(1)
+    expect(() => clickItem(translate('zh', 'tray.attention', { awaiting: 1, running: 0 }))).not.toThrow()
+    expect(calls).toEqual(['show', 'focus'])
+  })
+
+  it('setRunningCount(5) 不清空待答复数：tooltip 仍是 tray.tooltipAwaiting（running 刷新为 5），首项文案同步', async () => {
+    const { win } = fakeWindow()
+    const handle = await setupTray({ win, runningCount: () => 1 })
+    const tray = lastTray()
+    handle.setAwaitingCount(2)
+    const images = tray.images.length
+
+    handle.setRunningCount(5)
+    expect(tray.setToolTipCalls.at(-1)).toBe(translate('zh', 'tray.tooltipAwaiting', { running: 5, awaiting: 2 }))
+    expect(h.menuTemplates.at(-1)?.[0]?.['label']).toBe(translate('zh', 'tray.attention', { awaiting: 2, running: 5 }))
+    expect(tray.images).toHaveLength(images) // 同态：不重复换图
+  })
+
+  it('setAwaitingCount(0)：恢复既有 tooltip 键与菜单（首项消失），图标回到常态', async () => {
+    const { win } = fakeWindow()
+    const handle = await setupTray({ win, runningCount: () => 1 })
+    const tray = lastTray()
+    handle.setAwaitingCount(2)
+    handle.setRunningCount(5)
+
+    handle.setAwaitingCount(0)
+    expect(tray.setToolTipCalls.at(-1)).toBe(trayTooltip(5))
+    expect(tray.setToolTipCalls.at(-1)).toBe(translate('zh', 'tray.tooltip', { count: 5 }))
+    expect(h.menuTemplates.at(-1)?.map((i) => i['label'])).toEqual([
+      '显示 SSH Workbench',
+      undefined, // separator
+      '退出（结束所有任务）'
+    ])
+    expect(shownIconUrl()).toBe(PLACEHOLDER_ICON_DATA_URL)
+  })
+
+  it('同值不 rebuild：菜单 / tooltip 调用数不变；值变但同态（2→3）只刷文案、不重复 setImage', async () => {
+    const { win } = fakeWindow()
+    const handle = await setupTray({ win, runningCount: () => 1 })
+    const tray = lastTray()
+    const menus = h.menuTemplates.length
+    const tips = tray.setToolTipCalls.length
+    const images = tray.images.length
+
+    handle.setAwaitingCount(0) // 同初值
+    handle.setRunningCount(1) // 同初值
+    expect(h.menuTemplates).toHaveLength(menus)
+    expect(tray.setToolTipCalls).toHaveLength(tips)
+    expect(tray.images).toHaveLength(images)
+
+    handle.setAwaitingCount(2)
+    expect(h.menuTemplates).toHaveLength(menus + 1)
+    expect(tray.setToolTipCalls).toHaveLength(tips + 1)
+    expect(tray.images).toHaveLength(images + 1) // 常态 → 角标
+
+    handle.setAwaitingCount(3)
+    expect(h.menuTemplates).toHaveLength(menus + 2)
+    expect(tray.setToolTipCalls).toHaveLength(tips + 2)
+    expect(tray.setToolTipCalls.at(-1)).toBe(translate('zh', 'tray.tooltipAwaiting', { running: 1, awaiting: 3 }))
+    expect(tray.images).toHaveLength(images + 1) // 仍是角标态：不重复 setImage
+  })
+
+  it('language=en：awaiting 态 tooltip / 首项取英文键；setLanguage 重建后待答复数保留', async () => {
+    const { win } = fakeWindow()
+    const handle = await setupTray({ win, runningCount: () => 2, language: () => 'en' })
+    const tray = lastTray()
+    handle.setAwaitingCount(1)
+    expect(tray.setToolTipCalls.at(-1)).toBe('SSH Workbench (2 running, 1 awaiting)')
+    expect(h.menuTemplates.at(-1)?.[0]?.['label']).toBe('1 awaiting · 2 running')
+
+    handle.setLanguage('zh')
+    expect(tray.setToolTipCalls.at(-1)).toBe(translate('zh', 'tray.tooltipAwaiting', { running: 2, awaiting: 1 }))
+    expect(h.menuTemplates.at(-1)?.[0]?.['label']).toBe(translate('zh', 'tray.attention', { awaiting: 1, running: 2 }))
+  })
+})
+
+// ── v2.3.0 托盘不可用时的两条纯规则（确认单 1.34）─────────────────────
+describe('titleWithPrefix（1.34：托盘不可用时以窗口标题前缀兜底——标题在任务栏与 Alt+Tab 可见）', () => {
+  it('托盘不可用且有待答复 → `(N) 基础标题`', () => {
+    expect(titleWithPrefix('SSH Workbench', 1, false)).toBe('(1) SSH Workbench')
+    expect(titleWithPrefix('SSH Workbench', 12, false)).toBe('(12) SSH Workbench')
+  })
+
+  it('托盘可用 → 原样（角标与 tooltip 已承担提示，标题不加前缀）', () => {
+    expect(titleWithPrefix('SSH Workbench', 3, true)).toBe('SSH Workbench')
+  })
+
+  it('托盘不可用但没有待答复 → 原样', () => {
+    expect(titleWithPrefix('SSH Workbench', 0, false)).toBe('SSH Workbench')
+    expect(titleWithPrefix('SSH Workbench', -1, false)).toBe('SSH Workbench')
+  })
+})
+
+describe('shouldCloseToTray（存量缺陷：托盘创建失败后关窗仍走隐藏 → 窗口消失、进程常驻、无法找回）', () => {
+  it('托盘可用 + 设置=托盘常驻 → 走托盘（既有行为）', () => {
+    expect(shouldCloseToTray({ trayAvailable: true, closeToTray: true })).toBe(true)
+  })
+
+  it('设置=直接退出 → 不走托盘（v0.9⑧ 既有行为）', () => {
+    expect(shouldCloseToTray({ trayAvailable: true, closeToTray: false })).toBe(false)
+  })
+
+  it('托盘不可用：即使设置=托盘常驻也恒为 false', () => {
+    expect(shouldCloseToTray({ trayAvailable: false, closeToTray: true })).toBe(false)
+    expect(shouldCloseToTray({ trayAvailable: false, closeToTray: false })).toBe(false)
+  })
+
+  it('托盘不可用时关窗不走托盘：attachCloseToTray 接上该规则 → 不 preventDefault、不隐藏（放行真关闭）', () => {
+    const { win, events, hidden } = fakeWindow()
+    attachCloseToTray(
+      win,
+      () => false,
+      () => shouldCloseToTray({ trayAvailable: false, closeToTray: true })
+    )
+    const r = fireClose(events)
+    expect(r.prevented).toBe(false)
+    expect(hidden()).toBe(0)
   })
 })
