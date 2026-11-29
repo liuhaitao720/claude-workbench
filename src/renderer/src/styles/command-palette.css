@@ -1,0 +1,209 @@
+/* ── 命令面板（v2.3.0 确认单 2.7–2.12；效果图 design/workbench-shell-v1.html 第 3 页）──
+   由 CommandPalette.tsx import（模块导入顺序恒在 main.tsx 的 styles.css 之后）。
+   面板经 portal 挂 document.body，下列层级落在根层叠上下文，与既有浮层直接可比。
+
+   - 层级照契约 C-13：遮罩 230 / 面板 240——高于右键菜单（200）与收件箱（160），
+     低于快捷键一览（250 / 260）与对话框遮罩（300）。
+   - 尺寸照效果图：宽 620px、顶部 11vh、最高 440px、圆角 10px；窄窗口下宽收到视口减 32px。
+   - 颜色只用 :root 既有令牌；字号 ≥ 12px（6.3——效果图里 11px 的分组标题提到 12px）。
+   - 次要文字用 --text-3 而不是效果图的 --text-4：text-4 在浅色 dialog 底上只有 4.29:1，
+     过不了 AA（6.8）；text-3 深 5.66 / 浅 4.94。选中行的副文案再提到 --text-2
+     （浅色 --bg-sel 底上 6.41:1）。 */
+
+.cpal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 230;
+  background: var(--overlay);
+}
+
+/* 面板槽：定位、层级、外观都在这一层。面板本体（.cpal）与出错时的降级面（SurfaceBoundary 的
+   fallback）都渲染在槽里——降级面天然落在面板的位置、带面板的外观，不必在这里改 .boundary-fallback */
+.cpal-slot {
+  position: fixed;
+  left: 50%;
+  top: 11vh;
+  z-index: 240;
+  display: flex;
+  flex-direction: column;
+  width: 620px;
+  max-width: calc(100vw - 32px);
+  max-height: min(440px, 78vh);
+  transform: translateX(-50%);
+  border-radius: 10px;
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-3);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.cpal {
+  display: flex;
+  flex-direction: column;
+  /* 作为槽的 flex 子项允许收缩：列表区才能滚动，而不是把面板撑高 */
+  min-height: 0;
+}
+
+/* 输入行 */
+.cpal-input {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-2);
+  color: var(--text-3);
+}
+
+.cpal-q {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-max);
+  font-family: inherit;
+  font-size: 14px;
+}
+
+/* 焦点由面板整体表达（它是面板里唯一的可聚焦控件）；特异性别低于全局 :focus-visible 规则 */
+.cpal-input .cpal-q {
+  outline: none;
+}
+
+.cpal-q::placeholder {
+  color: var(--text-3);
+}
+
+/* 结果区：唯一的滚动容器 */
+.cpal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.cpal-empty {
+  padding: 12px 14px 4px;
+}
+
+.cpal-empty-title {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.cpal-empty-hint {
+  margin-top: 4px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.cpal-list,
+.cpal-group-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.cpal-list {
+  padding: 4px;
+}
+
+/* 列表箱里的分组容器（li[role=group]）不带列表项形态 */
+.cpal-list > [role='group'] {
+  display: block;
+}
+
+.cpal-group {
+  padding: 6px 10px 2px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+/* 条目：[图标槽 16px][主文案……][副文案……撑开][提示 右对齐]；长文案各自省略、不换行 */
+.cpal-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--text-1);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cpal-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-3);
+}
+
+.cpal-item .status-dot {
+  flex: none;
+}
+
+.cpal-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cpal-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.cpal-hint {
+  flex: none;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+/* 当前项（悬停与键盘高亮同一个状态：aria-selected） */
+.cpal-item[aria-selected='true'] {
+  background: var(--bg-sel);
+  color: var(--text-max);
+}
+
+.cpal-item[aria-selected='true'] .cpal-icon,
+.cpal-item[aria-selected='true'] .cpal-path,
+.cpal-item[aria-selected='true'] .cpal-hint {
+  color: var(--text-2);
+}
+
+/* 禁用（aria-disabled）：仍列出、读屏可发现，但不可成为当前项——不会与选中态叠加 */
+.cpal-item[aria-disabled='true'] {
+  color: var(--text-4);
+  cursor: default;
+}
+
+.cpal-item[aria-disabled='true'] .cpal-icon,
+.cpal-item[aria-disabled='true'] .cpal-path,
+.cpal-item[aria-disabled='true'] .cpal-hint {
+  color: var(--text-4);
+}
+
+/* 页脚：↑↓ 选择 ｜ Enter 执行 ｜ 输入 > 只看命令 ｜ …… N 条结果 */
+.cpal-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border-2);
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cpal-count {
+  margin-left: auto;
+}
