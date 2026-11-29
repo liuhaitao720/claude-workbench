@@ -8,6 +8,7 @@ import { ConnectionsSection, RemoteProxyPanel } from './ConnectionsSettings'
 import { SettingsScopeBar, NEW_SCOPE } from './SettingsScopeBar'
 import { SkillsSection } from './SkillsSection'
 import { NotifyEventsAnswer } from './NotifyAdvanced'
+import { DesktopNotifySettings } from './DesktopNotifySettings'
 import { ServerSection } from './ServerSection'
 import { changeFontFamily, changeFontSize } from './TerminalPanel'
 import { FONT_FAMILY_WHITELIST, loadFontFamily } from '../font-family'
@@ -1712,6 +1713,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
             ))}
+
+            {/* v2.3.0 桌面提醒（确认单 1.19=A）：四个独立开关，本机设置（本机 settings.json）——
+                不属于远程作用域，故与上面的推送配置并列而不并入其三元：远程离线时推送被
+                LockedGate 锁住，这里照常可操作 */}
+            {activeSection === 'notify' && <DesktopNotifySettings isLocalScope={isLocalScope} />}
 
             {/* v1.7.0 代理分类：本机=本地代理状态卡+自启（自 providers 迁出）；远程=VM 内置代理 */}
             {activeSection === 'proxy' && (sectionLocked ? <LockedGate /> : (isLocalScope ? (

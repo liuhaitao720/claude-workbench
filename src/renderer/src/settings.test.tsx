@@ -7,6 +7,8 @@ import { terminalCache } from './components/TerminalPanel'
 import { FONT_FAMILY_WHITELIST, isFontFamily, isFontInstalled, loadFontFamily } from './font-family'
 import { installCwbMock, makeConnection, makeProject, makeTask } from './test-helpers'
 import { useAppStore } from './store'
+import { defaultDesktopNotifyFlags } from '../../shared/desktop-notify'
+import type { AppSettings, DesktopNotifyFlags } from '../../shared/types'
 
 /**
  * v0.9 设置中心（SettingsDialog，9 项设置逐项）：
@@ -976,5 +978,207 @@ describe('v2.1.2 ② 开发视图剔除纯 SSH（设置中心）', () => {
     const form = await screen.findByRole('form', { name: '远程连接' })
     expect(within(form).getByText('远程开发（claude 任务 + cwb-server）')).toBeDefined()
     expect(within(form).queryByRole('radio', { name: '纯 SSH（仅控制台与文件，不装 claude）' })).toBeNull()
+  })
+})
+
+// ── v2.3.0 桌面提醒设置块（确认单 1.17=A / 1.19=A；S1b） ─────────────────────
+// 本机设置（存本机 settings.json）：挂在「Webhook 通知」分类内、远程作用域 LockedGate 之外。
+// zh 文案里桌面提醒「等待答复」与推送事件「等待答复」同名（en 为「Turn failed」）——
+// 查开关一律先 within(getByTestId('desktop-notify')) 收窄；整页按名查会命中两个。
+
+describe('v2.3.0 桌面提醒设置块（确认单 1.17 / 1.19）', () => {
+  const DEFAULTS = defaultDesktopNotifyFlags()
+  /** 展示顺序：等待答复 / 异常结束 / 本轮完成 / 进程自行退出（任务书与 i18n 键序一致） */
+  const SWITCH_NAMES = ['等待答复', '异常结束', '本轮完成', '进程自行退出']
+  /** 按展示顺序取四个开关的勾选态（查询结果不自带元素类型——回调参须显式标注，否则 TS7006） */
+  const switchStates = (block: ReturnType<typeof within>): boolean[] =>
+    block.getAllByRole('checkbox').map((el: HTMLElement) => (el as HTMLInputElement).checked)
+
+  // 顶层 beforeEach 不复位作用域 / 连接态 / uiSettings：本组会切远程作用域、预置持久化键，
+  // 前后各自复位免得外泄到其它用例（既有夹具不动——只追加）
+  const resetScope = (): void => {
+    act(() => {
+      useAppStore.setState({
+        settingsScope: 'local',
+        connections: [],
+        connectionStates: {},
+        uiSettings: {}
+      })
+    })
+  }
+  beforeEach(resetScope)
+  afterEach(resetScope)
+
+  /** 同顶层 renderApp，另可预置 getAppSettings 的持久化键 / 连接档案，并在 render 前改写 mock
+   *  （loadSidebarPrefs 在 mount 即拉取——事后覆写 getAppSettings 来不及，照 installCwbMock 注释） */
+  async function renderAppWith(
+    opts: {
+      appSettings?: Partial<AppSettings>
+      connections?: ReturnType<typeof makeConnection>[]
+      beforeRender?: (api: CwbApiMock) => void
+    } = {}
+  ): Promise<CwbApiMock> {
+    const api = installCwbMock({
+      projects: [project],
+      tasks: [taskA, taskB],
+      appSettings: opts.appSettings,
+      connections: opts.connections
+    })
+    if (opts.connections !== undefined) useAppStore.setState({ connections: opts.connections })
+    opts.beforeRender?.(api)
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('li[data-task-id="t-s1"')).toBeDefined())
+    return api
+  }
+
+  /** 打开设置并切到「Webhook 通知」；返回弹窗查询域 + 桌面提醒块查询域 */
+  async function openNotify(): Promise<{
+    s: ReturnType<typeof within>
+    block: ReturnType<typeof within>
+  }> {
+    const s = await openSettings()
+    gotoSection(s, 'Webhook 通知')
+    const block = within(await s.findByTestId('desktop-notify'))
+    return { s, block }
+  }
+
+  it('四个开关渲染：可访问名称与顺序固定、初值等于 defaultDesktopNotifyFlags()（缺省不落键）；位于推送配置之后', async () => {
+    await renderAppWith() // getAppSettings 不带 desktopNotify 键（缺省不落键）
+    const { s, block } = await openNotify()
+    expect(block.getByText('桌面提醒')).toBeDefined()
+    expect(block.getByText('窗口失焦或任务不在前台时提醒；全屏时不弹；便携版可能不显示')).toBeDefined()
+    const boxes = block.getAllByRole('checkbox')
+    expect(boxes).toHaveLength(4)
+    for (const name of SWITCH_NAMES) expect(block.getByRole('checkbox', { name })).toBeDefined()
+    expect(boxes.map((el: HTMLElement) => el.closest('label')?.textContent)).toEqual(SWITCH_NAMES)
+    // 初值即缺省组（按展示顺序 awaiting / stopFailure / stop / exit）
+    const expected = [DEFAULTS.awaiting, DEFAULTS.stopFailure, DEFAULTS.stop, DEFAULTS.exit]
+    expect(switchStates(block)).toEqual(expected)
+    // 读回完成后 store 落的是完整缺省组（未落键 → resolve 补齐），界面不变
+    await waitFor(() => expect(useAppStore.getState().uiSettings.desktopNotify).toEqual(DEFAULTS))
+    expect(switchStates(block)).toEqual(expected)
+    // 同一分类内、推送配置之后：webhook 表单在前，桌面提醒块在后
+    const url = await s.findByLabelText('webhook URL')
+    expect(
+      s.getByTestId('desktop-notify').compareDocumentPosition(url) & Node.DOCUMENT_POSITION_PRECEDING
+    ).toBeTruthy()
+  })
+
+  it('切换「等待答复」→ setAppSettings({ desktopNotify: 合并后的四个布尔 })，界面随之更新', async () => {
+    const api = await renderAppWith()
+    const { block } = await openNotify()
+    await waitFor(() => expect(useAppStore.getState().uiSettings.desktopNotify).toEqual(DEFAULTS))
+    const awaiting = block.getByRole('checkbox', { name: '等待答复' }) as HTMLInputElement
+    expect(awaiting.checked).toBe(true)
+
+    // mount 时的语言同步 setAppSettings({ language }) 与本断言无关——先清
+    vi.mocked(api.setAppSettings).mockClear()
+    fireEvent.click(awaiting)
+    const after = { ...DEFAULTS, awaiting: false }
+    await waitFor(() => expect(api.setAppSettings).toHaveBeenCalledTimes(1))
+    expect(api.setAppSettings).toHaveBeenCalledWith({ desktopNotify: after })
+    expect(useAppStore.getState().uiSettings.desktopNotify).toEqual(after)
+    expect(awaiting.checked).toBe(false)
+
+    // 界面绑定 store：不经点击直接改 store，开关随之变化、其余三个不受影响
+    // （点击后直接读 checked 在 jsdom 下由原生切换而变，单凭它证明不了「界面更新」）
+    act(() => useAppStore.getState().setDesktopNotify({ exit: true }))
+    expect(switchStates(block)).toEqual([false, true, false, true])
+    expect(api.setAppSettings).toHaveBeenLastCalledWith({ desktopNotify: { ...after, exit: true } })
+  })
+
+  it('远程作用域未连接（sectionLocked）：推送部分是 LockedGate，桌面提醒块仍可见、可切换', async () => {
+    const dev = makeConnection({ id: 'c1', name: 'VM-Dev' })
+    const api = await renderAppWith({ connections: [dev] })
+    const s = await openSettings()
+    fireEvent.click(s.getByTestId('scope-tab-c1')) // 未连接：connectionStates 无 c1 → sectionLocked
+    gotoSection(s, 'Webhook 通知')
+    expect(useAppStore.getState().settingsScope).toBe('c1')
+    expect(useAppStore.getState().connectionStates.c1?.state).toBeUndefined()
+
+    // 推送部分：锁定空态；webhook 表单与推送事件开关都不渲染
+    expect(s.getByTestId('scope-locked')).not.toBeNull()
+    expect(s.queryByLabelText('webhook URL')).toBeNull()
+    expect(s.queryByTestId('notify-advanced')).toBeNull()
+
+    // 桌面提醒是本机设置——照常可见、可切换
+    const block = within(s.getByTestId('desktop-notify'))
+    const awaiting = block.getByRole('checkbox', { name: '等待答复' }) as HTMLInputElement
+    await waitFor(() => expect(useAppStore.getState().uiSettings.desktopNotify).toEqual(DEFAULTS))
+    expect(awaiting.checked).toBe(true)
+    vi.mocked(api.setAppSettings).mockClear()
+    fireEvent.click(awaiting)
+    await waitFor(() =>
+      expect(api.setAppSettings).toHaveBeenCalledWith({ desktopNotify: { ...DEFAULTS, awaiting: false } })
+    )
+    expect(awaiting.checked).toBe(false)
+    expect(useAppStore.getState().uiSettings.desktopNotify).toEqual({ ...DEFAULTS, awaiting: false })
+  })
+
+  it('getAppSettings 已有 desktopNotify 时，开关反映已存值（与缺省逐项相反）；读入本身不写回', async () => {
+    const stored: DesktopNotifyFlags = { awaiting: false, stop: true, stopFailure: false, exit: true }
+    const api = await renderAppWith({ appSettings: { desktopNotify: stored } })
+    const { block } = await openNotify()
+    // 展示顺序 awaiting / stopFailure / stop / exit
+    await waitFor(() => expect(switchStates(block)).toEqual([false, false, true, true]))
+    expect(useAppStore.getState().uiSettings.desktopNotify).toEqual(stored)
+    // 只读入：没有任何一次 setAppSettings 携带 desktopNotify（mount 的语言同步不算）
+    expect(
+      vi.mocked(api.setAppSettings).mock.calls.filter(([patch]) => patch.desktopNotify !== undefined)
+    ).toHaveLength(0)
+  })
+
+  it('设置读回完成前（uiSettings.desktopNotify 为 undefined）：按缺省组渲染不崩，切换以缺省组为合并基', async () => {
+    const api = await renderAppWith({
+      // getAppSettings 永不返回 = loadSidebarPrefs 未完成（真实启动的头几毫秒）
+      beforeRender: (a) => vi.mocked(a.getAppSettings).mockReturnValue(new Promise<AppSettings>(() => {}))
+    })
+    expect(useAppStore.getState().uiSettings.desktopNotify).toBeUndefined()
+    const { block } = await openNotify()
+    expect(switchStates(block)).toEqual([true, true, false, false])
+    const stop = block.getByRole('checkbox', { name: '本轮完成' }) as HTMLInputElement
+    fireEvent.click(stop)
+    await waitFor(() =>
+      expect(api.setAppSettings).toHaveBeenCalledWith({ desktopNotify: { ...DEFAULTS, stop: true } })
+    )
+    expect(stop.checked).toBe(true)
+  })
+
+  it('语义分组：外层容器是 role="group"、组名「桌面提醒」，四个开关都在组内（与同页同名的推送开关区分）', async () => {
+    await renderAppWith()
+    const { s } = await openNotify()
+    const groups = s.getAllByRole('group', { name: '桌面提醒' }) as HTMLElement[]
+    expect(groups).toHaveLength(1)
+    // 锚点即分组（data-testid 保留在外层容器上）
+    expect(groups[0]).toBe(s.getByTestId('desktop-notify'))
+    const group = within(groups[0])
+    expect(group.getAllByRole('checkbox')).toHaveLength(4)
+    for (const name of SWITCH_NAMES) expect(group.getByRole('checkbox', { name })).toBeDefined()
+    // 推送事件开关不在组内（推送「每轮完成」≠ 桌面「本轮完成」）
+    expect(group.queryByRole('checkbox', { name: '每轮完成' })).toBeNull()
+  })
+
+  it('标题的作用域后缀：远程作用域下追加「 · 本机」（本块始终是本机设置），本机作用域下不含', async () => {
+    const dev = makeConnection({ id: 'c1', name: 'VM-Dev' })
+    await renderAppWith({ connections: [dev] })
+    const s = await openSettings()
+    gotoSection(s, 'Webhook 通知')
+    const title = (): HTMLElement | null =>
+      (s.getByTestId('desktop-notify') as HTMLElement).querySelector('.form-subtitle')
+
+    // 本机作用域：标题就是「桌面提醒」，没有作用域后缀
+    await s.findByTestId('desktop-notify')
+    expect(title()?.textContent).toBe('桌面提醒')
+    expect(title()?.querySelector('.scope-suffix')).toBeNull()
+
+    // 远程作用域（未连接：推送被 LockedGate 锁住，桌面提醒块照常）：标题标明这是本机设置
+    fireEvent.click(s.getByTestId('scope-tab-c1'))
+    gotoSection(s, 'Webhook 通知')
+    expect(useAppStore.getState().settingsScope).toBe('c1')
+    expect(s.getByTestId('scope-locked')).not.toBeNull()
+    expect(title()?.textContent).toBe('桌面提醒 · 本机')
+    expect(title()?.querySelector('.scope-suffix')?.textContent).toBe(' · 本机')
+    // 组名不随标题后缀变：读屏报的仍是「桌面提醒」
+    expect(s.getAllByRole('group', { name: '桌面提醒' })).toHaveLength(1)
   })
 })
