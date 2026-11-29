@@ -35,6 +35,8 @@ import {
   resolveTheme
 } from './theme'
 import type { EffectiveTheme, Theme } from './theme'
+import { escapeStackSize, subscribeEscapeStack } from './hooks/escape-stack'
+import { defaultDesktopNotifyFlags, resolveDesktopNotifyFlags } from '../../shared/desktop-notify'
 
 // ── PTY 数据轻量 pub-sub（高频流，不进 zustand）────────────────────────
 // App mount 时经 initListeners 把 window.cwb.onPtyData 一次性接到 emitTaskData，
@@ -134,7 +136,8 @@ export interface SidebarPrefs {
   /**
    * v2.3.0 桌面提醒开关（确认单 1.19=A：独立一组，存本机 settings.json）。
    * 与 sidebar 系列键同一白名单通道读入（loadSidebarPrefs）；缺省不落键，
-   * 消费点经 defaultDesktopNotifyFlags() 兜底。
+   * 读回时经 resolveDesktopNotifyFlags 补齐成完整开关组——加载完成前为 undefined，
+   * 消费点仍以 `?? defaultDesktopNotifyFlags()` 兜底。
    */
   desktopNotify?: DesktopNotifyFlags
 }
@@ -452,6 +455,119 @@ export interface AttentionEntry {
   kinds: AttentionKind[]
 }
 
+/** 待答复类事件种类（其余 stop / stopFailure / exit = 一段 awaiting 的结束，见到即删条目） */
+const AWAITING_ATTENTION_KINDS: ReadonlySet<AttentionKind> = new Set<AttentionKind>([
+  'permission',
+  'question',
+  'plan',
+  'form'
+])
+
+/** selectPendingTasks 的输出条目（收件箱 / 角标 / 通知的共同数据源；kinds 只读） */
+export interface PendingTask {
+  taskId: string
+  /** 本段最早时刻（epoch ms，「已等」文案）；无 attention 条目时记 0——排最前 */
+  firstAt: number
+  kinds: AttentionKind[]
+  /** 本段累计问题数（「N 个问题」文案）；无 attention 条目时 0 */
+  episodeQuestions: number
+}
+
+/**
+ * v2.3.0「待处理集」纯派生（确认单 1.4：running ∧ awaiting，不看 tab 是否打开、不看连接态）。
+ * 不另存列表——每次从状态现算，1.7 的「停止 / 退出 / 删除即移出」靠 running 谓词自然成立。
+ * 挂起任务（answerPendings 含该任务）排除：1.9 顺延后的硬口径——挂起期间终端里没有可答的
+ * 对话框，把人引过去是死路；第一步只做「排除」，answerPendings 的既有逻辑不动。
+ * attention 条目只是附加信息（事件与活动态可能乱序到达）：缺条目者 firstAt 记 0 排最前。
+ */
+export function selectPendingTasks(
+  s: Pick<AppState, 'tasks' | 'activityMap' | 'attention' | 'answerPendings'>
+): PendingTask[] {
+  const heldTaskIds = new Set(s.answerPendings.map((p) => p.pending.taskId))
+  const out: PendingTask[] = []
+  for (const t of s.tasks) {
+    if (t.status !== 'running' || s.activityMap[t.id] !== 'awaiting' || heldTaskIds.has(t.id)) continue
+    const entry = s.attention[t.id]
+    out.push(
+      entry === undefined
+        ? { taskId: t.id, firstAt: 0, kinds: [], episodeQuestions: 0 }
+        : { taskId: t.id, firstAt: entry.firstAt, kinds: entry.kinds, episodeQuestions: entry.episodeQuestions }
+    )
+  }
+  // sort 稳定：firstAt 相同保持任务顺序
+  return out.sort((a, b) => a.firstAt - b.firstAt)
+}
+
+/** 统一 tab 序列的条目（确认单 2.4：任务、Git、SSH 按显示顺序统一编号与循环） */
+export type TabSeqItem =
+  | { kind: 'task'; taskId: string }
+  | { kind: 'git' }
+  | { kind: 'ssh'; connectionId: string }
+  | { kind: 'ssh-empty' }
+
+/**
+ * TabBar 渲染的 tab 逐项镜像（顺序与出现条件一致，见 components/TabBar.tsx）：
+ * 已开任务 tab（按打开顺序；tasks 里已不存在的过滤掉）→ Git 虚拟 tab（审查视图与 Git 面板
+ * 共用一个合并 tab，任一非空才出现）→ 每台 SSH 一个 tab → 零台空态占位（无台且 cid 非 null
+ * 或 SSH 视图在前台）。cycleTab / jumpToTab（Ctrl+Tab / Ctrl+1..9）共用；TabBar 改渲染条件时
+ * 这里要一起改。
+ */
+export function selectTabSequence(
+  s: Pick<
+    AppState,
+    'tasks' | 'openTaskIds' | 'reviewState' | 'gitPanel' | 'sshOpenCids' | 'sshConsoleCid' | 'sshActive'
+  >
+): TabSeqItem[] {
+  const seq: TabSeqItem[] = []
+  for (const taskId of s.openTaskIds) {
+    if (s.tasks.some((t) => t.id === taskId)) seq.push({ kind: 'task', taskId })
+  }
+  if (s.reviewState !== null || s.gitPanel !== null) seq.push({ kind: 'git' })
+  for (const connectionId of s.sshOpenCids) seq.push({ kind: 'ssh', connectionId })
+  if (s.sshOpenCids.length === 0 && (s.sshConsoleCid !== null || s.sshActive)) {
+    seq.push({ kind: 'ssh-empty' })
+  }
+  return seq
+}
+
+/**
+ * cycleTab 的当前位置：从状态推断哪个 tab 在前台（与 TabBar 的 active 判定同口径）。
+ * SSH 前台按当前台找（零台空态找占位，对不上即推断不出）；其次 Git 前台（审查与 Git 面板是
+ * 同一个合并 tab）；再次 activeTaskId 对应的任务 tab。推断不出返回 -1。
+ */
+function currentTabIndex(
+  s: Pick<AppState, 'activeTaskId' | 'reviewActive' | 'gitActive' | 'sshActive' | 'sshConsoleCid'>,
+  seq: TabSeqItem[]
+): number {
+  if (s.sshActive) {
+    return s.sshConsoleCid !== null
+      ? seq.findIndex((x) => x.kind === 'ssh' && x.connectionId === s.sshConsoleCid)
+      : seq.findIndex((x) => x.kind === 'ssh-empty')
+  }
+  if (s.gitActive || s.reviewActive) {
+    const git = seq.findIndex((x) => x.kind === 'git')
+    if (git >= 0) return git
+  }
+  if (s.activeTaskId !== null) {
+    const task = seq.findIndex((x) => x.kind === 'task' && x.taskId === s.activeTaskId)
+    if (task >= 0) return task
+  }
+  return -1
+}
+
+/**
+ * 前台任务（确认单 1.21，桌面提醒的抑制依据）：有活动任务且它在前台可见才返回该 id，
+ * 其余一律 null——有浮层遮挡（overlayDepth > 0，收件箱 / 命令面板 / 设置等入了 Esc 栈的浮层）、
+ * 设置中心开着、Git / 审查 / SSH 在前台、或没有活动任务。initListeners 据此上报，
+ * 值变化才发 IPC。
+ */
+export function selectForegroundTask(
+  s: Pick<AppState, 'overlayDepth' | 'settingsOpen' | 'gitActive' | 'reviewActive' | 'sshActive' | 'activeTaskId'>
+): string | null {
+  if (s.overlayDepth > 0 || s.settingsOpen || s.gitActive || s.reviewActive || s.sshActive) return null
+  return s.activeTaskId
+}
+
 interface AppState {
   projects: ProjectRecord[]
   tasks: TaskRecord[]
@@ -487,6 +603,11 @@ interface AppState {
   /** 「聚焦侧栏搜索」请求（tick 递增即触发一次） */
   sidebarSearchFocusTick: number
   /**
+   * 「聚焦活动终端」请求（tick 递增即触发一次）。通知点击 / 收件箱「前往」只切 store 状态，
+   * 终端 DOM 的聚焦由装配层（App）监听本 tick 后调 focusActiveTerminal——store 不碰 DOM。
+   */
+  terminalFocusTick: number
+  /**
    * 页面级快捷键总开关：只门控 5 个既有页面级条目（Ctrl+N / F / B / Shift+D / Shift+S）。
    * 缺省 false——S7b 挂载快捷键宿主时旧行为不变；S8a 删除旧 effect 的同一改动里置 true。
    */
@@ -504,6 +625,8 @@ interface AppState {
   dismissNotifyFailed: () => void
   requestNewTask: (projectId?: string | null) => void
   requestSidebarSearchFocus: () => void
+  /** 请求聚焦活动终端（见 terminalFocusTick）；focusTaskFromNotice 切换成功后调用 */
+  requestTerminalFocus: () => void
   /** 桌面提醒开关变更（写回本机 settings.json；S1a 实现） */
   setDesktopNotify: (patch: Partial<DesktopNotifyFlags>) => void
 
@@ -765,6 +888,29 @@ function upsertTask(tasks: TaskRecord[], t: TaskRecord): TaskRecord[] {
   return tasks.some((x) => x.id === t.id) ? tasks.map((x) => (x.id === t.id ? t : x)) : [...tasks, t]
 }
 
+/**
+ * S6 懒连接（2.5=a）：点开远程任务先确保 SSH 连接建立（幂等；实际状态迁移经
+ * onConnectionState 事件回填；spawn/resume 的远程路由与 re-attach 由 S4 接管）。
+ * openTaskAutoResume（任务行点击）与 focusTaskFromNotice（通知点击，v2.3.0）共用同一段
+ * ——通知点击不自动恢复（1.27），但连接照补。
+ */
+function ensureTaskConnection(get: () => AppState, taskId: string): void {
+  const task = get().tasks.find((t) => t.id === taskId)
+  if (task === undefined) return
+  const connId = get().projects.find((p) => p.id === task.projectId)?.connectionId
+  if (connId === undefined) return
+  const st = get().connectionStates[connId]?.state
+  if (st !== 'connected' && st !== 'connecting') void get().connectFlow(connId)
+}
+
+/** v2.3.0 会话内 MRU 上限（命令面板「已打开最近使用」排序用） */
+export const RECENT_TASK_IDS_MAX = 20
+
+/** MRU 前插去重（已在内则提到最前），超出上限丢最旧 */
+function pushRecent(recent: readonly string[], taskId: string): string[] {
+  return [taskId, ...recent.filter((x) => x !== taskId)].slice(0, RECENT_TASK_IDS_MAX)
+}
+
 export const useAppStore = create<AppState>()((set, get) => ({
   projects: [],
   tasks: [],
@@ -782,6 +928,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   notifyFailedNotice: null,
   newTaskRequest: null,
   sidebarSearchFocusTick: 0,
+  terminalFocusTick: 0,
   pageShortcutsEnabled: false,
   skillsOpen: false,
   settingsOpen: false,
@@ -849,7 +996,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
             typeof s.sidebarWidth === 'number' ? clampSidebarWidth(s.sidebarWidth) : undefined,
           sidebarCollapsedPersist: s.sidebarCollapsedPersist === true,
           serverNodesCollapsed: s.serverNodesCollapsed ?? {},
-        ...(s.sshSplit !== undefined ? { sshSplit: s.sshSplit } : {})
+        ...(s.sshSplit !== undefined ? { sshSplit: s.sshSplit } : {}),
+          // v2.3.0：本对象整体替换 uiSettings——新键必须写进这个字面量，否则写了读不回。
+          // 存储语义「缺省不落键」：读回时经 resolve 补齐成完整开关组
+          desktopNotify: resolveDesktopNotifyFlags(s.desktopNotify)
         },
         // v2.0.1 侧栏作用域恢复（合法域集校验在消费点——此处存原值，连接后载入时归一）
         ...(typeof s.sidebarScope === 'string' ? { sidebarScope: s.sidebarScope } : {})
@@ -897,7 +1047,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
       const tasks = s.tasks.filter((t) => ids.has(t.projectId))
       const openTaskIds = s.openTaskIds.filter((tid) => tasks.some((t) => t.id === tid))
       const activityMap = { ...s.activityMap }
-      for (const t of s.tasks) if (!ids.has(t.projectId)) delete activityMap[t.id]
+      // v2.3.0：注意力条目与 activityMap 的清理点同步（1.7）；已删任务同时移出 MRU
+      const attention = { ...s.attention }
+      for (const t of s.tasks) if (!ids.has(t.projectId)) {
+        delete activityMap[t.id]
+        delete attention[t.id]
+      }
       const connectionStates = { ...s.connectionStates }
       delete connectionStates[id]
       const nodesCollapsed = { ...(s.uiSettings.serverNodesCollapsed ?? {}) }
@@ -916,6 +1071,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
         tasks,
         openTaskIds,
         activityMap,
+        attention,
+        recentTaskIds: s.recentTaskIds.filter((id) => tasks.some((t) => t.id === id)),
         connectionStates,
         uiSettings: { ...s.uiSettings, serverNodesCollapsed: nodesCollapsed },
         ...(reviewGone ? { reviewState: null, reviewActive: false, gitActive: false } : {}),
@@ -1476,7 +1633,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
       const tasks = s.tasks.filter((t) => t.projectId !== id)
       const openTaskIds = s.openTaskIds.filter((tid) => tasks.some((t) => t.id === tid))
       const activityMap = { ...s.activityMap }
-      for (const t of s.tasks) if (t.projectId === id) delete activityMap[t.id]
+      // v2.3.0：注意力条目与 activityMap 的清理点同步（1.7）；已删任务同时移出 MRU
+      const attention = { ...s.attention }
+      for (const t of s.tasks) if (t.projectId === id) {
+        delete activityMap[t.id]
+        delete attention[t.id]
+      }
       // v2.0.2：审查目标项目被删 → 审查视图一并关闭；v2.2.5：Git 面板同理
       const gitGone = s.gitPanel !== null && s.gitPanel.projectId === id
       const reviewGone = s.reviewState?.projectId === id
@@ -1485,6 +1647,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
         tasks,
         openTaskIds,
         activityMap,
+        attention,
+        recentTaskIds: s.recentTaskIds.filter((tid) => tasks.some((t) => t.id === tid)),
         selectedProjectId: s.selectedProjectId === id ? (projects[0]?.id ?? null) : s.selectedProjectId,
         activeTaskId:
           s.activeTaskId && openTaskIds.includes(s.activeTaskId)
@@ -1519,7 +1683,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
       activeTaskId: task.id,
       reviewActive: false,
       gitActive: false, // v2.0.2：新建任务即切到终端
-      sshActive: false // v2.1.0：三方互斥
+      sshActive: false, // v2.1.0：三方互斥
+      recentTaskIds: pushRecent(s.recentTaskIds, task.id) // v2.3.0：新任务即前台，入 MRU
     }))
   },
 
@@ -1557,8 +1722,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
     closeTabIn(set, taskId)
     set((s) => {
       const activityMap = { ...s.activityMap }
+      const attention = { ...s.attention }
       delete activityMap[taskId]
-      return { tasks: s.tasks.filter((t) => t.id !== taskId), activityMap }
+      // v2.3.0：注意力条目与 activityMap 的清理点同步（1.7）；任务删除同时移出 MRU
+      delete attention[taskId]
+      return {
+        tasks: s.tasks.filter((t) => t.id !== taskId),
+        activityMap,
+        attention,
+        recentTaskIds: s.recentTaskIds.filter((id) => id !== taskId)
+      }
     })
   },
 
@@ -1638,22 +1811,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // v2.1.0：SSH 控制台同语义（三方互斥互切）
       reviewActive: false,
       gitActive: false,
-      sshActive: false
+      sshActive: false,
+      recentTaskIds: pushRecent(s.recentTaskIds, taskId) // v2.3.0：开 tab 也是一次使用
     })),
 
   openTaskAutoResume: (taskId) => {
     get().openTask(taskId)
-    const task = get().tasks.find((t) => t.id === taskId)
-    // S6 懒连接（2.5=a）：点开远程任务先确保 SSH 连接建立（幂等；实际状态迁移经
-    // onConnectionState 事件回填；spawn/resume 的远程路由与 re-attach 由 S4 接管）
-    if (task !== undefined) {
-      const connId = get().projects.find((p) => p.id === task.projectId)?.connectionId
-      if (connId !== undefined) {
-        const st = get().connectionStates[connId]?.state
-        if (st !== 'connected' && st !== 'connecting') void get().connectFlow(connId)
-      }
-    }
+    ensureTaskConnection(get, taskId)
     // 用户确认（v3.2）：点击任务/最近记录时若无已加载上下文（非 running）→ 默认恢复操作
+    const task = get().tasks.find((t) => t.id === taskId)
     if (!task || task.status === 'running') return
     const last = autoResumeAt.get(taskId) ?? 0
     if (Date.now() - last < 2_000) return // 节流：连击/竞态不重复 resume
@@ -1663,8 +1829,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   closeTab: (taskId) => closeTabIn(set, taskId),
 
-  setActive: (taskId) => set({ activeTaskId: taskId, reviewActive: false,
-      gitActive: false, sshActive: false }),
+  setActive: (taskId) =>
+    set((s) => ({
+      activeTaskId: taskId,
+      reviewActive: false,
+      gitActive: false,
+      sshActive: false,
+      recentTaskIds: pushRecent(s.recentTaskIds, taskId) // v2.3.0：会话内 MRU
+    })),
 
   applyTaskUpdate: (t) => {
     const before = get()
@@ -1689,7 +1861,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   applyTaskActivity: (taskId, activity) =>
-    set((s) => ({ activityMap: { ...s.activityMap, [taskId]: activity } })),
+    set((s) => {
+      const activityMap = { ...s.activityMap, [taskId]: activity }
+      // v2.3.0（1.7）：离开 awaiting 即删注意力条目
+      if (activity === 'awaiting' || s.attention[taskId] === undefined) return { activityMap }
+      const attention = { ...s.attention }
+      delete attention[taskId]
+      return { activityMap, attention }
+    }),
 
   openSkills: () => set({ skillsOpen: true }),
   closeSkills: () => set({ skillsOpen: false }),
@@ -1711,29 +1890,100 @@ export const useAppStore = create<AppState>()((set, get) => ({
   closeSearch: () => set({ searchOpen: false }),
   setAppUpdateInfo: (info) => set({ appUpdateInfo: info }),
 
-  // ── v2.3.0 注意力与效率：契约骨架（S0b）。标「S1a 实现」的是空桩，逻辑在 S1a 落地；
-  // 其余是没有业务逻辑的直写动作，骨架即终版。
-  applyTaskAttention: () => {
-    // S1a 实现
+  // ── v2.3.0 注意力与效率：契约骨架（S0b）。直写动作骨架即终版；带实现的是 S1a 落地。
+  applyTaskAttention: (e) => {
+    set((s) => {
+      // 只处理 running 任务（1.4 口径）：已停止 / 退出 / 已删任务的残留事件不建条目
+      const task = s.tasks.find((t) => t.id === e.taskId)
+      if (task === undefined || task.status !== 'running') return s
+      const attention = { ...s.attention }
+      if (!AWAITING_ATTENTION_KINDS.has(e.kind)) {
+        // 一段 awaiting 的结束（stop / stopFailure / exit）→ 条目移出（1.7）
+        delete attention[e.taskId]
+        return { attention }
+      }
+      const prev = attention[e.taskId]
+      attention[e.taskId] = {
+        firstAt: e.firstAt,
+        lastAt: e.at,
+        seq: e.seq,
+        questions: e.questions,
+        episodeQuestions: e.episodeQuestions,
+        // 同一段（firstAt 相同）追加去重；换了段（上一段的结束事件没赶上）重新起算
+        kinds:
+          prev !== undefined && prev.firstAt === e.firstAt
+            ? prev.kinds.includes(e.kind)
+              ? prev.kinds
+              : [...prev.kinds, e.kind]
+            : [e.kind]
+      }
+      return { attention }
+    })
   },
-  focusTaskFromNotice: () => {
-    // S1a 实现
+  focusTaskFromNotice: (taskId) => {
+    const s = get()
+    if (taskId === null || !s.tasks.some((t) => t.id === taskId)) {
+      // 合并通知 / 任务已不存在 → 落收件箱。在 SSH 视图下先切回开发视图：与 TabBar 从 SSH
+      // 切回任务同一复位（只换前台，SSH 台留存、不断 shell）
+      if (s.sshActive) set({ sshActive: false, reviewActive: false, gitActive: false })
+      set({ inboxOpen: true })
+      return
+    }
+    set({ inboxOpen: false })
+    // tab 未开则打开；远程任务先确保连接。**不自动恢复**（1.27：已停止 / 已退出的任务点过去
+    // 保持原状，不同于任务行单击）；终端 DOM 的聚焦由消费方组件做
+    if (!s.openTaskIds.includes(taskId)) get().openTask(taskId)
+    ensureTaskConnection(get, taskId)
+    get().setActive(taskId)
+    // 终端 DOM 的聚焦由装配层监听 terminalFocusTick 完成（store 不碰 DOM）
+    get().requestTerminalFocus()
   },
   setInboxOpen: (open) => set({ inboxOpen: open }),
   setPaletteOpen: (open) => set({ paletteOpen: open }),
   setShortcutSheetOpen: (open) => set({ shortcutSheetOpen: open }),
-  cycleTab: () => {
-    // S1a 实现
+  cycleTab: (dir) => {
+    const seq = selectTabSequence(get())
+    if (seq.length < 2) return
+    const cur = currentTabIndex(get(), seq)
+    // 推断不出当前位置：向后从 0 起、向前从末尾起；两端环绕
+    const next =
+      cur < 0 ? (dir === 1 ? 0 : seq.length - 1) : (cur + dir + seq.length) % seq.length
+    get().jumpToTab(next)
   },
-  jumpToTab: () => {
-    // S1a 实现
+  jumpToTab: (index) => {
+    const s = get()
+    const seq = selectTabSequence(s)
+    if (!Number.isInteger(index) || index < 0 || index >= seq.length) return
+    if (index === currentTabIndex(s, seq)) return // 已在该 tab：不产生多余写入
+    const item = seq[index]
+    if (item.kind === 'task') {
+      get().setActive(item.taskId)
+    } else if (item.kind === 'git') {
+      // 与 TabBar Git tab 的 onClick 同一分派（合并 tab：reviewState 对得上回审查视图，否则 Git 面板）
+      const pid = s.gitPanel?.projectId ?? s.reviewState?.projectId ?? ''
+      if (s.reviewState !== null && s.reviewState.projectId === pid) get().activateReview()
+      else if (s.gitPanel !== null) get().activateGit()
+      else if (pid !== '') void get().openGitPanel(pid)
+    } else if (item.kind === 'ssh') {
+      get().activateSshConsoleCid(item.connectionId)
+    } else {
+      get().activateSshConsole()
+    }
   },
   dismissNotifyFailed: () => set({ notifyFailedNotice: null }),
   requestNewTask: (projectId = null) =>
     set((s) => ({ newTaskRequest: { projectId, tick: (s.newTaskRequest?.tick ?? 0) + 1 } })),
   requestSidebarSearchFocus: () => set((s) => ({ sidebarSearchFocusTick: s.sidebarSearchFocusTick + 1 })),
-  setDesktopNotify: () => {
-    // S1a 实现
+  requestTerminalFocus: () => set((s) => ({ terminalFocusTick: s.terminalFocusTick + 1 })),
+  setDesktopNotify: (patch) => {
+    // 与当前值合并后逐字段取布尔（非法 / 缺失回缺省——单一事实源 defaultDesktopNotifyFlags）。
+    // 乐观更新：落盘失败静默，仅本会话生效（照 setSidebarScope 先例）。
+    const desktopNotify = resolveDesktopNotifyFlags({
+      ...(get().uiSettings.desktopNotify ?? defaultDesktopNotifyFlags()),
+      ...patch
+    })
+    set((s) => ({ uiSettings: { ...s.uiSettings, desktopNotify } }))
+    void window.cwb.setAppSettings({ desktopNotify }).catch(() => {})
   }
 }))
 
@@ -1769,7 +2019,9 @@ function closeTabIn(
 
 /**
  * 接入 preload 事件：onPtyData → emitTaskData 分发器；onTaskUpdate → store 落地；
- * onTaskActivity → activityMap 落地（v3.2）。返回清理函数（unmount 时全部退订）。
+ * onTaskActivity → activityMap 落地（v3.2）；v2.3.0 注意力 / 通知点击 / 通知失败 →
+ * attention / focusTaskFromNotice / notifyFailedNotice，外加 Esc 栈深度同步与前台上报。
+ * 返回清理函数（unmount 时全部退订）。
  */
 export function initListeners(): () => void {
   const offPty = window.cwb.onPtyData(emitTaskData)
@@ -1818,6 +2070,37 @@ export function initListeners(): () => void {
       useAppStore.setState({ sshDeadCids: dead })
     }
   })
+  // v2.3.0 注意力与效率：hook 级注意力事件落库；系统通知点击 → 落点（S1a）；
+  // 发送失败 → 应用内提示（1.31：只在 Notification 的 failed 事件时补一条，留元数据痕）
+  const offAttention = window.cwb.onTaskAttention?.((e) => {
+    useAppStore.getState().applyTaskAttention(e)
+  })
+  const offNotifyOpen = window.cwb.onNotifyOpen?.((e) => {
+    useAppStore.getState().focusTaskFromNotice(e.taskId)
+  })
+  const offNotifyFailed = window.cwb.onNotifyFailed?.((e) => {
+    useAppStore.setState({ notifyFailedNotice: { taskId: e.taskId, at: Date.now() } })
+  })
+  // 浮层数跟随 Esc 栈（确认单 2.12）：>0 即视为有遮挡（前台上报 null、页面级键不分发）。
+  // 订阅后立即同步一次初值——栈里可能已有层（initListeners 晚于浮层挂载的路径）。
+  const syncOverlayDepth = (): void => {
+    const depth = escapeStackSize()
+    if (useAppStore.getState().overlayDepth !== depth) useAppStore.setState({ overlayDepth: depth })
+  }
+  const offEscapeStack = subscribeEscapeStack(syncOverlayDepth)
+  syncOverlayDepth()
+  // 前台上报（确认单 1.21，桌面提醒的抑制依据）：每次 set 后重算，值变了才发 IPC
+  // （subscribe 是状态订阅而非渲染订阅，配合值比较不产生冗余上报）。订阅后立即发一次初值——
+  // 哨兵用 undefined，保证初值哪怕是 null 也会发出。
+  let lastForeground: string | null | undefined
+  const reportForeground = (s: AppState): void => {
+    const next = selectForegroundTask(s)
+    if (next === lastForeground) return
+    lastForeground = next
+    window.cwb.reportForeground(next)
+  }
+  const unsubForeground = useAppStore.subscribe(reportForeground)
+  reportForeground(useAppStore.getState())
   return () => {
     offPty()
     offTask()
@@ -1830,5 +2113,13 @@ export function initListeners(): () => void {
     offAnswerState?.()
     offSshData?.()
     offSshClosed?.()
+    offAttention?.()
+    offNotifyOpen?.()
+    offNotifyFailed?.()
+    offEscapeStack()
+    unsubForeground()
+    // 退订后 overlayDepth 不再有人维护：复位，免得模块级单例里留着「有浮层」的陈旧值
+    // （子组件的出栈发生在本清理之后，已无人同步）
+    if (useAppStore.getState().overlayDepth !== 0) useAppStore.setState({ overlayDepth: 0 })
   }
 }
