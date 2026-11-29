@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react'
 import type { ConnectionRuntimeState, TaskActivityEvent, TaskRecord } from '../../../shared/types'
 import type { MessageKey } from '../../../shared/i18n'
 import { getLastDataAt } from '../store'
@@ -13,6 +12,7 @@ import { getLastDataAt } from '../store'
  *
  * running 任务优先取 activityMap（main 侧裁决广播：hooks + 本地合成 + 字节兜底）；
  * 无条目时回退字节启发（黄/绿 only——兜底永不产生红）。
+ * v2.3.0（1.16）：running 且 awaiting 不受「tab 未打开 → closed」影响（见函数内注释）。
  */
 export type VisualState = 'busy' | 'awaiting' | 'idle' | 'stopped' | 'exited' | 'closed'
 
@@ -27,6 +27,10 @@ export function visualStateOf(
 ): VisualState {
   // exited（灰空心环）优先于 closed——会话已终结的信息不受 tab 开合影响
   if (task.status === 'exited') return 'exited'
+  // v2.3.0（1.16）：running 且待答复——先于 closed。v0.4.5 的「tab 未开恒灰」在此让位：
+  // 重启后 tab 集合清空而远程任务仍在跑，否则会出现「角标 2、树上全灰」；
+  // 待答复是用户必须知道的事，不受 tab 开合影响。仅限 awaiting——busy/idle 仍随 tab 变灰
+  if (task.status === 'running' && activity === 'awaiting') return 'awaiting'
   // v0.4.5：任务终端 tab 未打开（或已从标题栏关闭）→ 灰色（无视图不展示活动色）
   if (!tabOpen) return 'closed'
   if (task.status !== 'running') return 'stopped' // 已停止（可恢复）→ 绿
@@ -65,13 +69,5 @@ export function connStateText(
     : t(CONN_STATE_TITLE_KEYS[state])
 }
 
-/** 周期性自刷新的时钟（兜底字节启发的时间迁移：黄→绿）；activityMap 驱动的变迁
- *  走 store 订阅不依赖此时钟；卸载自清理 */
-export function useNow(intervalMs = 1_000): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), intervalMs)
-    return () => window.clearInterval(timer)
-  }, [intervalMs])
-  return now
-}
+// v2.3.0（6.9）：原先此处的 useNow（每个状态点一个 1 秒 setInterval）已删除——
+// 需要 tick 的行级组件一律订阅 hooks/use-shared-clock 的 useSharedClock。

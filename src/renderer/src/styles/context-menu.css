@@ -1,0 +1,59 @@
+/* ── 溢出菜单扩展（v2.3.0 确认单 4.20–4.22 / 4.26）────────────────────────
+   分隔线 / 禁用 / 勾选 / 图标 / 提示。由 SidebarMenu.tsx import：模块导入顺序恒在
+   main.tsx 的 styles.css 之后，同特异性的 .ctx-menu / .ctx-menu-item 在此覆盖。
+   颜色只用 :root 既有令牌；字号 ≥ 12px（6.3）。 */
+
+/* 宽度 160 → 200：必须与 SidebarMenu.tsx 导出的 MENU_WIDTH 一致（定位计算按它收边） */
+.ctx-menu {
+  min-width: 200px;
+}
+
+/* 条目改 flex：[图标槽 16px][文字……撑开][提示 右对齐] */
+.ctx-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 图标槽固定宽度：无图标条目的文字与有图标条目对齐；颜色继承条目文字色（含危险项红） */
+.ctx-menu-icon {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ctx-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 右对齐弱化文字（快捷键等）。text-3 对菜单底色：深 5.65 / 浅 4.94，均过 AA；
+   text-4 浅色只有 4.29，不用 */
+.ctx-menu-hint {
+  flex: 0 0 auto;
+  margin-left: 12px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+/* 禁用（aria-disabled，不用原生 disabled：仍可聚焦、读屏可发现）：不响应悬停高亮。
+   特异性与 .ctx-menu-item:hover / .ctx-menu-item.danger:hover 相同，靠加载顺序在后取胜 */
+.ctx-menu-item[aria-disabled='true'],
+.ctx-menu-item[aria-disabled='true']:hover {
+  color: var(--text-4);
+  background: none;
+  cursor: default;
+}
+
+/* 分隔线（4.22：危险项置于分隔线下方） */
+.ctx-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-3);
+}

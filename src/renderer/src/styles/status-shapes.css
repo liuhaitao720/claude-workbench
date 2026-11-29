@@ -1,0 +1,27 @@
+/* ── 待答复形状（v2.3.0 确认单 4.27 / 4.28）────────────────────────────────
+   「12px 圆 + 感叹号」：不靠颜色区分——比空闲圆点大且带字形，灰度下也可辨；静态、无动画。
+   由 TaskStatusDot.tsx import：模块导入顺序恒在 main.tsx 的 styles.css 之后，
+   同特异性的 .status-dot[data-visual='awaiting'] 在此覆盖 8px 尺寸。
+   圆面与辉光仍由 styles.css 的既有规则提供（background: var(--dot-await)），
+   data-conn 连接态环的叠加次序不变（styles.css 里它们声明在后）。
+   颜色只用 :root 既有令牌；字号 ≥ 12px（6.3）。 */
+
+.status-dot[data-visual='awaiting'] {
+  width: 12px;
+  height: 12px;
+  min-width: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+/* 感叹号：内联 SVG（TaskStatusDot 内的 .status-dot-mark），fill 取 currentColor。
+   text-max 对圆面 --dot-await 的对比度：深色 3.35（与效果图的白色相同）、浅色 4.27，
+   均过非文本对比 3:1；不写死颜色。 */
+.status-dot-mark {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--text-max);
+}
