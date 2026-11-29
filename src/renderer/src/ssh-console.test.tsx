@@ -196,15 +196,22 @@ describe('v2.1.0 评审修复回归（F2/F3/F4）', () => {
     act(() => {
       useAppStore.setState({ tasks: [], openTaskIds: [], activeTaskId: null })
     })
-    // 零任务+无虚拟台 → tab 栏不渲染（原行为保留）
-    expect(document.querySelector('.tabbar')).toBeNull()
+    // v2.3.0（确认单 1.13）：零任务+无虚拟台时整栏不再早退——栏与右端胶囊区（注意力入口）
+    // 常驻，只是 tablist 里没有任何 tab。「无 tab」按 role 属性查：ByRole 查询会跳过不可达元素，
+    // 拿它做否定断言可能是假绿
+    expect(document.querySelector('.tabbar')).not.toBeNull()
+    expect(document.querySelector('[role="tab"]')).toBeNull()
+    expect(screen.getByTestId('attention-capsule')).toBeDefined()
     fireEvent.click(screen.getByTestId('btn-ssh-rail'))
     await waitFor(() => expect(useAppStore.getState().sshActive).toBe(true))
     // 开着 SSH 台 → tab 栏渲染、SSH tab 可点可关
     expect(document.querySelector('.tabbar')).not.toBeNull()
     fireEvent.click(within(screen.getByTestId('ssh-tab')).getByText('×'))
     await waitFor(() => expect(useAppStore.getState().sshConsoleCid).toBeNull())
-    expect(document.querySelector('.tabbar')).toBeNull()
+    // 关掉最后一台 → 回到零 tab：与开头同一形态（栏在、无 tab、胶囊区在）
+    expect(document.querySelector('.tabbar')).not.toBeNull()
+    expect(document.querySelector('[role="tab"]')).toBeNull()
+    expect(screen.getByTestId('attention-capsule')).toBeDefined()
   })
 
   it('F4：删除目标连接 → SSH 台级联关闭（不留空名 tab/死按钮）', async () => {

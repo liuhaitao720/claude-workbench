@@ -7,15 +7,22 @@ import {
   PROBE_ARM_KEYDOWN_JS,
   PROBE_INTERCEPT_WHITELIST,
   PROBE_KEYS,
+  PROBE_READ_CAPSULE_JS,
   PROBE_READ_KEYDOWN_JS,
   PROBE_READ_STATE_JS,
   PROBE_READY_JS,
+  PROBE_RESET_OVERLAYS_JS,
+  buildProbeExpectActions,
   buildProbeReferenceNotes,
+  buildProbeBridgeRequest,
   diffProbeAppAction,
+  evaluateProbeBridge,
   evaluateProbeKeys,
   extractProbeHex,
   parseProbeKeysBaseline,
+  probeCapsuleCount,
   type ProbeAppAction,
+  type ProbeBridgeResult,
   type ProbeKeyDef,
   type ProbeKeyResult,
   type ProbeKeysResult,
@@ -31,6 +38,8 @@ const ACTION: ProbeAppAction = {
   activeTaskId: 't1',
   openTaskIds: ['t1', 't2', 't3'],
   searchOpen: false,
+  paletteOpen: false,
+  sheetOpen: false,
   termFocused: true
 }
 
@@ -66,6 +75,9 @@ const tableConsistent = makeResult((def) => def.referenceHex)
 const baselineOf = (r: ProbeKeysResult) => ({
   keys: r.keys.map((k) => ({ key: k.key, ptyBytesHex: k.ptyBytesHex }))
 })
+
+/** 桥接往返（装配点 A-11）的通过态观测——复跑模式的夹具都带上：缺了它复跑模式判 fail */
+const BRIDGE_OK: ProbeBridgeResult = { httpStatus: 200, capsuleText: '1 待处理' }
 
 // ── 常量 ──────────────────────────────────────────────────────────────
 
@@ -204,8 +216,11 @@ describe('evaluateProbeKeys 基线模式（无 baseline：只断言有无字节�
 describe('evaluateProbeKeys 复跑模式（有 baseline：白名单必须为空，其余与 baseline 完全一致）', () => {
   const baseline = baselineOf(tableConsistent)
 
-  /** 拦截落地后的应有形态：白名单键清空，其余照 baseline */
-  const intercepted = makeResult((def) => (PROBE_INTERCEPT_WHITELIST.includes(def.key) ? '' : def.referenceHex))
+  /** 拦截落地后的应有形态：白名单键清空，其余照 baseline；桥接往返通过 */
+  const intercepted: ProbeKeysResult = {
+    ...makeResult((def) => (PROBE_INTERCEPT_WHITELIST.includes(def.key) ? '' : def.referenceHex)),
+    bridge: BRIDGE_OK
+  }
 
   it('全部一致 → pass', () => {
     expect(evaluateProbeKeys(intercepted, baseline)).toEqual({ verdict: 'pass', failures: [] })
@@ -292,6 +307,222 @@ describe('evaluateProbeKeys 复跑模式（有 baseline：白名单必须为空�
   })
 })
 
+// ── appAction 期望表（v2.3.0 S7b「追加」2）─────────────────────────────
+
+describe('buildProbeExpectActions（复跑模式的 appAction 期望表）', () => {
+  it('3 个任务、第 3 个在前台：Ctrl+Tab → 下一个、Ctrl+Shift+Tab → 回到原任务、Ctrl+1 / Ctrl+3 → 对应序号、Ctrl+9 越界不变；另含两条开浮层的键与默认停用的退路键', () => {
+    expect(buildProbeExpectActions(['t1', 't2', 't3'], 't3')).toEqual({
+      'Ctrl+K': { paletteOpen: true },
+      'Ctrl+/': { sheetOpen: true },
+      'Ctrl+Shift+P': { paletteOpen: false },
+      'Ctrl+Tab': { activeTaskId: 't1' },
+      'Ctrl+Shift+Tab': { activeTaskId: 't3' },
+      'Ctrl+1': { activeTaskId: 't1' },
+      'Ctrl+3': { activeTaskId: 't3' },
+      'Ctrl+9': { activeTaskId: 't3' }
+    })
+  })
+
+  it('期望值随起始前台任务变：从第 1 个任务在前台出发', () => {
+    expect(buildProbeExpectActions(['t1', 't2', 't3'], 't1')).toMatchObject({
+      'Ctrl+Tab': { activeTaskId: 't2' },
+      'Ctrl+Shift+Tab': { activeTaskId: 't1' },
+      'Ctrl+1': { activeTaskId: 't1' },
+      'Ctrl+3': { activeTaskId: 't3' },
+      'Ctrl+9': { activeTaskId: 't3' }
+    })
+  })
+
+  it('推不出当前任务（null 或不在清单里）：Ctrl+Tab 从第 1 个起（与 store.cycleTab 同口径）', () => {
+    expect(buildProbeExpectActions(['t1', 't2', 't3'], null)).toMatchObject({
+      'Ctrl+Tab': { activeTaskId: 't1' },
+      'Ctrl+Shift+Tab': { activeTaskId: 't3' }
+    })
+    expect(buildProbeExpectActions(['t1', 't2', 't3'], 'ghost')).toMatchObject({
+      'Ctrl+Tab': { activeTaskId: 't1' }
+    })
+  })
+
+  it('任务数不足：跳到不存在的序号停在上一步；不足 2 个不写切 tab 的期望；零任务只剩三条开合期望', () => {
+    const two = buildProbeExpectActions(['t1', 't2'], 't2')
+    expect(two['Ctrl+Tab']).toEqual({ activeTaskId: 't1' })
+    expect(two['Ctrl+Shift+Tab']).toEqual({ activeTaskId: 't2' })
+    expect(two['Ctrl+1']).toEqual({ activeTaskId: 't1' })
+    expect(two['Ctrl+3']).toEqual({ activeTaskId: 't1' }) // 越界：停在上一步（Ctrl+1 的结果）
+    expect(two['Ctrl+9']).toEqual({ activeTaskId: 't1' })
+
+    const one = buildProbeExpectActions(['t1'], 't1')
+    expect(one['Ctrl+Tab']).toBeUndefined() // 只有一个 tab：cycleTab 不动作，无从判定
+    expect(one['Ctrl+Shift+Tab']).toBeUndefined()
+    expect(one['Ctrl+1']).toEqual({ activeTaskId: 't1' })
+    expect(one['Ctrl+3']).toEqual({ activeTaskId: 't1' })
+
+    const zero = buildProbeExpectActions([], null)
+    expect(Object.keys(zero).sort()).toEqual(['Ctrl+/', 'Ctrl+K', 'Ctrl+Shift+P'])
+  })
+
+  it('每条期望只列关心的字段（evaluateProbeKeys 只比期望对象里出现的字段）', () => {
+    for (const expected of Object.values(buildProbeExpectActions(['t1', 't2', 't3'], 't3'))) {
+      expect(Object.keys(expected)).toHaveLength(1)
+    }
+  })
+})
+
+describe('evaluateProbeKeys × buildProbeExpectActions（拦截落地后的应有形态）', () => {
+  const baseline = baselineOf(tableConsistent)
+  const intercepted: ProbeKeysResult = {
+    ...makeResult((def) =>
+      PROBE_INTERCEPT_WHITELIST.includes(def.key) ? '' : def.referenceHex
+    ),
+    bridge: BRIDGE_OK
+  }
+  /** 把逐键动作盖到「拦截落地后」的结果上 */
+  const apply = (actions: Readonly<Record<string, Partial<ProbeAppAction>>>): ProbeKeysResult => ({
+    ...intercepted,
+    keys: intercepted.keys.map((k) => {
+      const over = actions[k.key]
+      return over === undefined ? k : { ...k, appAction: { ...k.appAction, ...over } }
+    })
+  })
+
+  it('字节与基线一致、动作与期望表一致 → pass', () => {
+    const expected = buildProbeExpectActions(['t1', 't2', 't3'], 't3')
+    expect(evaluateProbeKeys(apply(expected), baseline, expected)).toEqual({ verdict: 'pass', failures: [] })
+  })
+
+  it('切 tab 的动作不对 → fail（五条切 tab 期望逐条可判定，失败信息点名键与字段）', () => {
+    const expected = buildProbeExpectActions(['t1', 't2', 't3'], 't3')
+    for (const key of ['Ctrl+Tab', 'Ctrl+Shift+Tab', 'Ctrl+1', 'Ctrl+3', 'Ctrl+9']) {
+      const v = evaluateProbeKeys(apply({ ...expected, [key]: { activeTaskId: 'wrong' } }), baseline, expected)
+      expect(v.verdict, key).toBe('fail')
+      expect(v.failures, key).toEqual([expect.stringContaining(`${key}: appAction.activeTaskId expected`)])
+    }
+  })
+
+  it('命令面板 / 一览没打开，或退路键把面板打开了 → fail', () => {
+    const expected = buildProbeExpectActions(['t1', 't2', 't3'], 't3')
+    const noPalette = evaluateProbeKeys(apply({ ...expected, 'Ctrl+K': { paletteOpen: false } }), baseline, expected)
+    expect(noPalette.failures).toEqual(['Ctrl+K: appAction.paletteOpen expected true, got false'])
+    const noSheet = evaluateProbeKeys(apply({ ...expected, 'Ctrl+/': { sheetOpen: false } }), baseline, expected)
+    expect(noSheet.failures).toEqual(['Ctrl+/: appAction.sheetOpen expected true, got false'])
+    const fallbackArmed = evaluateProbeKeys(
+      apply({ ...expected, 'Ctrl+Shift+P': { paletteOpen: true } }),
+      baseline,
+      expected
+    )
+    expect(fallbackArmed.verdict).toBe('fail')
+  })
+
+  it('字节先于动作：白名单键漏字节时，即使动作全对也 fail', () => {
+    const expected = buildProbeExpectActions(['t1', 't2', 't3'], 't3')
+    const leaked = withKey(apply(expected), 'Ctrl+K', '0b')
+    const v = evaluateProbeKeys(leaked, baseline, expected)
+    expect(v.verdict).toBe('fail')
+    expect(v.failures).toEqual([expect.stringContaining('Ctrl+K: whitelist key must not reach the PTY')])
+  })
+})
+
+// ── 桥接往返（装配点 A-11；复跑模式）────────────────────────────────────
+
+describe('桥接往返：纯函数（请求构造 / 胶囊计数 / 判定）', () => {
+  it('buildProbeBridgeRequest：POST 到本机活动服务的 PermissionRequest——世代 1、任务 id 进 query、体是一条权限请求', () => {
+    const { url, init } = buildProbeBridgeRequest(51234, 'task-1')
+    expect(url).toBe('http://127.0.0.1:51234/hook/PermissionRequest?e=1&t=task-1')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toEqual({ 'content-type': 'application/json' })
+    expect(JSON.parse(init.body)).toEqual({ tool_name: 'Bash', tool_input: { command: 'ls' } })
+    // 任务 id 经 encodeURIComponent（与 buildSettings 写进 settings 的 URL 同一写法）
+    expect(buildProbeBridgeRequest(1, 'a b&c').url).toBe(
+      'http://127.0.0.1:1/hook/PermissionRequest?e=1&t=a%20b%26c'
+    )
+  })
+
+  it('probeCapsuleCount：胶囊文本里的待答复条数（首个整数）；没有数字或没有元素为 null', () => {
+    expect(probeCapsuleCount('1 待处理')).toBe(1)
+    expect(probeCapsuleCount('1 pending')).toBe(1)
+    expect(probeCapsuleCount('1')).toBe(1) // SSH 视图 / 窄窗口下只剩数字
+    expect(probeCapsuleCount('0 待处理')).toBe(0)
+    expect(probeCapsuleCount('10 待处理')).toBe(10) // 「包含 1」不够严：10 不是 1
+    expect(probeCapsuleCount('待处理')).toBeNull()
+    expect(probeCapsuleCount('')).toBeNull()
+    expect(probeCapsuleCount(null)).toBeNull()
+  })
+
+  it('evaluateProbeBridge：POST 成功且胶囊恰为 1 条 → 通过；其余逐条可判定，失败信息点明原因', () => {
+    expect(evaluateProbeBridge({ httpStatus: 200, capsuleText: '1 待处理' })).toEqual([])
+    expect(evaluateProbeBridge({ httpStatus: 200, capsuleText: '1 pending' })).toEqual([])
+    expect(evaluateProbeBridge({ httpStatus: 500, capsuleText: '1 待处理' })).toEqual([
+      'bridge: PermissionRequest POST returned HTTP 500 (expected 200)'
+    ])
+    expect(evaluateProbeBridge({ httpStatus: null, capsuleText: null })).toEqual([
+      'bridge: PermissionRequest POST was not completed (timeout / connection refused)',
+      'bridge: attention capsule not found on page'
+    ])
+    expect(evaluateProbeBridge({ httpStatus: 200, capsuleText: null })).toEqual([
+      'bridge: attention capsule not found on page'
+    ])
+    expect(evaluateProbeBridge({ httpStatus: 200, capsuleText: '0 待处理' })).toEqual([
+      'bridge: attention capsule shows 0 pending (expected 1), text "0 待处理"'
+    ])
+    expect(evaluateProbeBridge({ httpStatus: 200, capsuleText: '10 待处理' })).toEqual([
+      'bridge: attention capsule shows 10 pending (expected 1), text "10 待处理"'
+    ])
+    expect(evaluateProbeBridge({ httpStatus: 200, capsuleText: '待处理' })).toEqual([
+      'bridge: attention capsule shows no count, text "待处理"'
+    ])
+    // 没做桥接往返：本函数不判——「是否必须做」由 evaluateProbeKeys 按模式判
+    expect(evaluateProbeBridge(null)).toEqual([])
+  })
+})
+
+describe('evaluateProbeKeys × 桥接往返（结果合并：复跑结论 = 键位比对 + 桥接往返）', () => {
+  const baseline = baselineOf(tableConsistent)
+  /** 键位比对全对、但没记录桥接往返的结果 */
+  const keysOk = makeResult((def) =>
+    PROBE_INTERCEPT_WHITELIST.includes(def.key) ? '' : def.referenceHex
+  )
+
+  it('复跑模式必须做并记录桥接往返：没记 → fail；记了且通过 → pass', () => {
+    const missing = evaluateProbeKeys(keysOk, baseline)
+    expect(missing.verdict).toBe('fail')
+    expect(missing.failures).toEqual(['bridge round trip not recorded (required in compare mode)'])
+    expect(evaluateProbeKeys({ ...keysOk, bridge: BRIDGE_OK }, baseline)).toEqual({
+      verdict: 'pass',
+      failures: []
+    })
+  })
+
+  it('桥接往返与键位失败并存，两段都列进 failures（互不掩盖）', () => {
+    const v = evaluateProbeKeys(
+      { ...withKey(keysOk, 'Ctrl+K', '0b'), bridge: { httpStatus: 200, capsuleText: '0 待处理' } },
+      baseline
+    )
+    expect(v.verdict).toBe('fail')
+    expect(v.failures).toEqual([
+      expect.stringContaining('Ctrl+K: whitelist key must not reach the PTY'),
+      expect.stringContaining('bridge: attention capsule shows 0 pending')
+    ])
+  })
+
+  it('基线模式不做桥接往返：没记不判；记了照判', () => {
+    expect(evaluateProbeKeys(tableConsistent)).toEqual({ verdict: 'pass', failures: [] })
+    expect(
+      evaluateProbeKeys({ ...tableConsistent, bridge: { httpStatus: 200, capsuleText: '0 待处理' } }).verdict
+    ).toBe('fail')
+    expect(evaluateProbeKeys({ ...tableConsistent, bridge: BRIDGE_OK })).toEqual({
+      verdict: 'pass',
+      failures: []
+    })
+  })
+
+  it('结果 JSON 带 bridge 字段（只比基线的 keys[].key / ptyBytesHex，旧基线文件照常可读）', () => {
+    const parsed = parseProbeKeysBaseline(
+      JSON.stringify({ ...keysOk, bridge: BRIDGE_OK, verdict: 'pass', failures: [] })
+    )
+    expect(parsed.ok).toBe(true)
+  })
+})
+
 // ── notes / baseline 解析 ────────────────────────────────────────────
 
 describe('buildProbeReferenceNotes（实测 vs xterm 源码对照值：只报告不判定）', () => {
@@ -359,17 +590,26 @@ describe('parseProbeKeysBaseline（--compare 文件 → 可比对的 baseline）
 // ── 观测脚本（跑在渲染进程 DOM 上的 JS 字符串）────────────────────────
 
 /** tsconfig.node.json 无 DOM lib——这里只声明脚本与夹具用到的最小结构面 */
+interface DomKeyEvent {
+  key: string
+  target: unknown
+  preventDefault(): void
+}
 interface DomElement {
   tagName: string
   classList: { contains(cls: string): boolean }
   focus(): void
   dispatchEvent(e: unknown): boolean
-  addEventListener(type: string, listener: (e: { preventDefault(): void }) => void): void
+  addEventListener(type: string, listener: (e: DomKeyEvent) => void): void
+  querySelector(sel: string): DomElement | null
 }
 interface DomDocument {
-  body: { innerHTML: string }
+  body: { innerHTML: string; insertAdjacentHTML(position: string, html: string): void }
   querySelector(sel: string): DomElement | null
   activeElement: DomElement | null
+  dispatchEvent(e: unknown): boolean
+  addEventListener(type: string, listener: (e: DomKeyEvent) => void): void
+  removeEventListener(type: string, listener: (e: DomKeyEvent) => void): void
 }
 const doc = (globalThis as unknown as { document?: DomDocument }).document
 
@@ -420,8 +660,9 @@ describe.skipIf(doc === undefined)('观测脚本（executeJavaScript 字符串�
     expect(runScript(PROBE_READY_JS)).toBe(JSON.stringify({ hosts: 3, activeTextarea: false }))
   })
 
-  it('PROBE_READ_STATE_JS：终端前台态——四必填字段 + 观测锚 + tab 序列 + 焦点', () => {
+  it('PROBE_READ_STATE_JS：终端前台态——四必填字段 + 观测锚 + tab 序列 + 焦点 + 两个浮层的开合', () => {
     mount({ activeHost: 1, selected: 1, focusTerminal: true })
+    // v2.3.0 S7b：新增 paletteOpen / sheetOpen（按 data-testid 是否存在判断）——本例无浮层，皆为 false
     expect(runScript(PROBE_READ_STATE_JS)).toBe(
       JSON.stringify({
         gitActive: false,
@@ -430,10 +671,31 @@ describe.skipIf(doc === undefined)('观测脚本（executeJavaScript 字符串�
         activeTaskId: 't2',
         openTaskIds: ['t1', 't2', 't3'],
         searchOpen: false,
+        paletteOpen: false,
+        sheetOpen: false,
         termFocused: true,
         activeTabTestId: 't2'
       })
     )
+  })
+
+  it('PROBE_READ_STATE_JS：命令面板 / 快捷键一览按 data-testid 读出开合（拦截落地后 Ctrl+K / Ctrl+/ 的动作终态）', () => {
+    mount({ activeHost: 0, selected: 0, focusTerminal: true })
+    expect(JSON.parse(String(runScript(PROBE_READ_STATE_JS)))).toMatchObject({
+      paletteOpen: false,
+      sheetOpen: false
+    })
+    mount({ activeHost: 0, selected: 0, search: true })
+    if (doc === undefined) throw new Error('no document')
+    doc.body.insertAdjacentHTML(
+      'beforeend',
+      '<div role="dialog" data-testid="command-palette"></div><div role="dialog" data-testid="shortcut-sheet"></div>'
+    )
+    expect(JSON.parse(String(runScript(PROBE_READ_STATE_JS)))).toMatchObject({
+      paletteOpen: true,
+      sheetOpen: true,
+      searchOpen: true // 既有字段不受影响
+    })
   })
 
   it('PROBE_READ_STATE_JS：activeTaskId 走 term-host-active 序号——虚拟 tab 前台时仍读得到；无活跃 host 为 null', () => {
@@ -517,5 +779,49 @@ describe.skipIf(doc === undefined)('观测脚本（executeJavaScript 字符串�
     // 重新 arm 清空上一条；没有新事件时读到 null
     expect(runScript(PROBE_ARM_KEYDOWN_JS)).toBe('ARMED')
     expect(runScript(PROBE_READ_KEYDOWN_JS)).toBe('null')
+  })
+
+  it('PROBE_RESET_OVERLAYS_JS：关掉命令面板 / 快捷键一览 / 面板内搜索并回报关了哪些；Esc 派发给各自正确的目标', () => {
+    if (doc === undefined) throw new Error('no document')
+    mount({ activeHost: 0, selected: 0, search: true })
+    doc.body.insertAdjacentHTML(
+      'beforeend',
+      '<div role="dialog" data-testid="command-palette"></div><div role="dialog" data-testid="shortcut-sheet"></div>'
+    )
+    const targets: string[] = []
+    const listener = (e: DomKeyEvent): void => {
+      const target = e.target as { className?: string } | null
+      targets.push(`${e.key}@${target === doc ? 'document' : String(target?.className ?? '')}`)
+    }
+    doc.addEventListener('keydown', listener)
+    try {
+      expect(JSON.parse(String(runScript(PROBE_RESET_OVERLAYS_JS)))).toEqual(['palette', 'sheet', 'search'])
+      // 命令面板 / 一览：Esc 派发给 document（Esc 栈的监听挂在 document 上，不依赖焦点在哪）；
+      // 面板内搜索：不在 Esc 栈里，Esc 直接派发给搜索框（它自己的 onKeyDown 处理）
+      expect(targets).toEqual(['Escape@document', 'Escape@document', 'Escape@term-search-input'])
+    } finally {
+      doc.removeEventListener('keydown', listener)
+    }
+  })
+
+  it('PROBE_RESET_OVERLAYS_JS：只开着搜索但没有输入框 → Esc 落在搜索容器上；没有浮层时什么都不做', () => {
+    if (doc === undefined) throw new Error('no document')
+    doc.body.innerHTML = '<div class="terminal-hosts"><div class="term-search" role="search"></div></div>'
+    expect(JSON.parse(String(runScript(PROBE_RESET_OVERLAYS_JS)))).toEqual(['search'])
+
+    mount({ activeHost: 0, selected: 0 })
+    expect(JSON.parse(String(runScript(PROBE_RESET_OVERLAYS_JS)))).toEqual([])
+  })
+
+  it('PROBE_READ_CAPSULE_JS：读 attention-capsule 的文本（数字 + 空格 + 标签）；页面上没有这个元素为 null', () => {
+    if (doc === undefined) throw new Error('no document')
+    mount({ activeHost: 0, selected: 0 })
+    expect(runScript(PROBE_READ_CAPSULE_JS)).toBe('null')
+    // 照 TabBar 胶囊区的真实标记搭：按钮内是「数字」+ 空格 + 标签
+    doc.body.insertAdjacentHTML(
+      'beforeend',
+      '<button type="button" data-testid="attention-capsule"><span class="tab-cap-n">1</span> <span class="tab-cap-label">待处理</span></button>'
+    )
+    expect(JSON.parse(String(runScript(PROBE_READ_CAPSULE_JS)))).toBe('1 待处理')
   })
 })

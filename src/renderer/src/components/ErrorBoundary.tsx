@@ -21,9 +21,11 @@ interface FallbackProps {
   variant: 'surface' | 'terminal'
   message: string
   onRetry: () => void
+  /** 浮层类槽位：崩了之后把开合状态复位（否则设置弹窗崩了就关不掉） */
+  onDismiss?: () => void
 }
 
-function BoundaryFallback({ variant, message, onRetry }: FallbackProps): ReactElement {
+function BoundaryFallback({ variant, message, onRetry, onDismiss }: FallbackProps): ReactElement {
   const t = useI18n()
   const isTerminal = variant === 'terminal'
   return (
@@ -37,6 +39,11 @@ function BoundaryFallback({ variant, message, onRetry }: FallbackProps): ReactEl
         <strong>{t(isTerminal ? 'error.terminalTitle' : 'error.surfaceTitle')}</strong>
         {message !== '' ? <span className="boundary-message">{message}</span> : null}
       </div>
+      {onDismiss !== undefined ? (
+        <button type="button" className="btn small" onClick={onDismiss} data-testid="boundary-dismiss">
+          {t('common.close')}
+        </button>
+      ) : null}
       <button type="button" className="btn small" onClick={onRetry} data-testid="boundary-retry">
         {t(isTerminal ? 'common.reload' : 'common.retry')}
       </button>
@@ -50,6 +57,10 @@ export interface SurfaceBoundaryProps {
   variant?: 'surface' | 'terminal'
   /** 该键变化时清除错误态（如活动任务切换后，旧任务的错误不再压住新任务） */
   resetKey?: unknown
+  /**
+   * 可选的「关闭」入口：浮层类槽位传入（把开合状态复位）。不传则降级面只有「重试」
+   */
+  dismiss?: () => void
 }
 
 interface BoundaryState {
@@ -86,6 +97,7 @@ export class SurfaceBoundary extends Component<SurfaceBoundaryProps, BoundarySta
           variant={this.props.variant ?? 'surface'}
           message={errorMessage(this.state.error)}
           onRetry={this.retry}
+          onDismiss={this.props.dismiss}
         />
       )
     }

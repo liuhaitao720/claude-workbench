@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { ProjectRecord, ProviderRegistryState, TaskRecord } from '../../../shared/types'
@@ -30,8 +30,9 @@ const RECENT_LIMIT = 5
  *   远程项目沿用首字母圆标+服务器归属角标（rail-server-dot）
  * - 3.7=A：右缘拖拽调宽 240–480px（拖拽中本地 state 即时反馈，松手落
  *   sidebarWidth 持久化；clamp 见 store.clampSidebarWidth）
- * - 快捷键（F）：Ctrl+N 新建 / Ctrl+F 聚焦搜索 / Ctrl+B 折叠——window 级监听，
- *   焦点在输入框/终端宿主时不劫持
+ * - 快捷键（F）：Ctrl+N 新建 / Ctrl+F 聚焦搜索 / Ctrl+B 折叠——v2.3.0 起由快捷键注册表
+ *   （shortcuts.ts，<ShortcutHost /> 分发）执行：N / F 只发 store 信号，本组件消费
+ *   （见下方两个消费 effect）；「焦点在输入框 / 终端宿主内不劫持」的守卫也在注册表里
  * - 新建任务对话框（A）：自旧每项目内联 NewTaskForm 迁移（三选/git 分支逻辑不变），
  *   顶部按钮 / 项目菜单 / Ctrl+N 三入口共用；入口触发时自动展开侧栏
  */
@@ -105,12 +106,15 @@ export function ProjectSidebar() {
     }
   }, [])
 
-  /** 三入口共用的打开动作：预选中项目 + 展开侧栏 + 开对话框 */
-  const openNewTask = (projectId: string) => {
-    selectProject(projectId)
-    setSidebarCollapsed(false)
-    setNewTaskProjectId(projectId)
-  }
+  /** 三入口共用的打开动作：预选中项目 + 展开侧栏 + 开对话框（useCallback：下面消费 tick 的 effect 依赖它） */
+  const openNewTask = useCallback(
+    (projectId: string) => {
+      selectProject(projectId)
+      setSidebarCollapsed(false)
+      setNewTaskProjectId(projectId)
+    },
+    [selectProject, setSidebarCollapsed]
+  )
 
   // ── 3.7=A 宽度拖拽：mousedown 记起点 → mousemove 即时反馈（本地 state）→
   //    mouseup 松手一次性持久化（store 内部再去抖合并 setAppSettings 写盘）──
@@ -139,33 +143,36 @@ export function ProjectSidebar() {
     }
   }, [railCollapsed, pendingSearchFocus])
 
-  // ── 快捷键（F）：window 级 keydown；焦点在 input/textarea/可编辑区或
-  //    .term-host 宿主内（xterm 键入焦点）不劫持——终端 Ctrl+B/C/N 原样放行 ──
+  // ── v2.3.0：页面级快捷键（注册表）与命令面板只发 store 信号，这里消费——它们碰不到侧栏的
+  //    局部状态（对话框开合 / 待聚焦标记）。两个 effect 都只对「挂载之后的变化」动作：SSH 视图期间
+  //    本侧栏是卸载的，那时发出的请求会留在 store 里，回到开发视图时不该突然弹出对话框或抢焦点 ──
+
+  // 「新建任务」请求（Ctrl+N / 命令面板同源）：按请求里的项目开对话框——与原局部 Ctrl+N
+  // 闭包同一条件（目标项目存在）、同一动作（openNewTask：选中 + 展开 + 开对话框）
+  const newTaskTick = useAppStore((s) => s.newTaskRequest?.tick ?? 0)
+  const seenNewTaskTick = useRef(newTaskTick)
   useEffect(() => {
-    const isTypingTarget = (e: KeyboardEvent): boolean => {
-      const t = e.target
-      if (!(t instanceof HTMLElement)) return false
-      if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) return true
-      return t.closest('.term-host') !== null
+    if (seenNewTaskTick.current === newTaskTick) return
+    seenNewTaskTick.current = newTaskTick
+    const projectId = useAppStore.getState().newTaskRequest?.projectId ?? null
+    if (
+      projectId !== null &&
+      useAppStore.getState().projects.some((p) => p.id === projectId)
+    ) {
+      openNewTask(projectId)
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
-      if (isTypingTarget(e)) return
-      const k = e.key.toLowerCase()
-      if (k === 'b') {
-        // 3.10=A：折叠态经 store 落 sidebarCollapsedPersist（读 getState 防闭包过期）
-        setSidebarCollapsed(useAppStore.getState().uiSettings.sidebarCollapsedPersist !== true)
-      } else if (k === 'n') {
-        if (selectedProjectId !== null) openNewTask(selectedProjectId)
-      } else if (k === 'f') {
-        e.preventDefault() // 拦下浏览器查找
-        setSidebarCollapsed(false)
-        setPendingSearchFocus(true)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [selectedProjectId, setSidebarCollapsed])
+  }, [newTaskTick, openNewTask])
+
+  // 「聚焦侧栏搜索」请求（Ctrl+F）：与原 Ctrl+F 同一两拍——先展开侧栏，展开后的下一帧聚焦搜索框
+  // （聚焦落在上面的 pendingSearchFocus effect 里）
+  const searchFocusTick = useAppStore((s) => s.sidebarSearchFocusTick)
+  const seenSearchFocusTick = useRef(searchFocusTick)
+  useEffect(() => {
+    if (seenSearchFocusTick.current === searchFocusTick) return
+    seenSearchFocusTick.current = searchFocusTick
+    setSidebarCollapsed(false)
+    setPendingSearchFocus(true)
+  }, [searchFocusTick, setSidebarCollapsed])
 
   // 「最近」区块数据（C）：跨项目 lastActiveAt 前 5（含项目名后缀）——
   // find 返回 undefined（非 null）——判 undefined，孤儿任务过滤掉；

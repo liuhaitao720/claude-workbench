@@ -141,6 +141,32 @@ describe('escape-stack 模块 API（栈外监听 / store 消费）', () => {
     expect(escapeStackSize()).toBe(0)
   })
 
+  it('栈顶消费 Esc 时截断传播：document 与 window 上的其它监听一律收不到', () => {
+    // 真实浏览器会在每个监听回调之间跑微任务（React 的同步刷新也在其中）：面板卸载出栈
+    // 可能发生在两个监听之间，后到的「自己看栈深再让位」的监听看到的是空栈，会再关一层。
+    // 所以不能靠别人让位——栈顶消费了就把事件截断在这里
+    const onDocument = vi.fn()
+    const onWindow = vi.fn()
+    document.addEventListener('keydown', onDocument)
+    window.addEventListener('keydown', onWindow)
+    try {
+      const top = vi.fn()
+      const pop = pushEscape(top)
+      pressEscape()
+      expect(top).toHaveBeenCalledTimes(1)
+      expect(onDocument).not.toHaveBeenCalled()
+      expect(onWindow).not.toHaveBeenCalled()
+      // 对照：栈空时事件照常传播
+      pop()
+      pressEscape()
+      expect(onDocument).toHaveBeenCalledTimes(1)
+      expect(onWindow).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('keydown', onDocument)
+      window.removeEventListener('keydown', onWindow)
+    }
+  })
+
   it('subscribeEscapeStack：入栈与出栈都通知，退订后不再通知', () => {
     const listener = vi.fn()
     const unsubscribe = subscribeEscapeStack(listener)

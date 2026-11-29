@@ -15,6 +15,7 @@ import { SshConsoleView } from './SshConsoleView'
 import type { EffectiveTheme } from '../theme'
 import { connectionStateOfTask, isTaskInputFrozen, subscribeTaskData, useAppStore } from '../store'
 import { useI18n } from '../i18n'
+import { dispatchTerminalShortcut } from '../shortcuts'
 
 /**
  * 终端面板：每任务一个 xterm Terminal 实例（模块级缓存）。
@@ -242,6 +243,13 @@ function TerminalView({ task, active }: { task: TaskRecord; active: boolean }) {
       // 复制、无选中=发 ^C 中断；Ctrl+Shift+C/Ctrl+Insert 恒复制）
       t.attachCustomKeyEventHandler((ev) => {
         if (ev.type !== 'keydown') return true
+        // v2.3.0 应用快捷键白名单（shortcuts.ts；确认单 2.1 / 2.2）：命中即拦。必须显式
+        // preventDefault + stopPropagation——xterm 丢弃本处理器的返回值，return false 本身不阻止任何事
+        if (dispatchTerminalShortcut(ev)) {
+          ev.preventDefault()
+          ev.stopPropagation()
+          return false
+        }
         // v1.0.8 Shift+Enter 换行：发 ESC+CR（claude /terminal-setup 给 VS Code 写的
         // 同款序列）。xterm 6 无 kitty/modifyOtherKeys/win32-input 协议，修饰键无法
         // 原生透传——必须在此显式翻译。IME 组合中的 Enter 是选字确认，放行。

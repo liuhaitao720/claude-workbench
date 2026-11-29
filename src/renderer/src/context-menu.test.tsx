@@ -106,16 +106,38 @@ describe('禁用 / 勾选 / 图标 / 提示', () => {
       { label: '跳过权限确认', onClick: noop, checked: true },
       { label: '删除', onClick: noop, checked: false, icon: 'trash' }
     ])
-    const [on, off] = within(menu).getAllByRole('menuitem')
+    // 两个条目都给了 checked → 都是开关项（menuitemcheckbox，见下一条用例）
+    const [on, off] = within(menu).getAllByRole('menuitemcheckbox')
     expect(on.querySelector('.ctx-menu-icon svg')?.getAttribute('data-icon')).toBe('check')
     expect(off.querySelector('.ctx-menu-icon svg')?.getAttribute('data-icon')).toBe('trash')
   })
 
   it('checked 与 icon 同给时对勾优先：槽内只有一个图标且是对勾', () => {
     const { menu } = mount([{ label: 'x', onClick: noop, checked: true, icon: 'shield' }])
-    const slot = within(menu).getAllByRole('menuitem')[0].querySelector('.ctx-menu-icon')
+    const slot = within(menu).getAllByRole('menuitemcheckbox')[0].querySelector('.ctx-menu-icon')
     expect(slot?.querySelectorAll('svg')).toHaveLength(1)
     expect(slot?.querySelector('svg')?.getAttribute('data-icon')).toBe('check')
+  })
+
+  it('开关态读屏可感知：给了 checked 的条目是 menuitemcheckbox 且 aria-checked 跟随；没给 checked 的保持 menuitem、不带 aria-checked', () => {
+    const onOff = vi.fn()
+    const { menu } = mount([
+      { label: '开', onClick: noop, checked: true },
+      { label: '关', onClick: onOff, checked: false },
+      { label: '普通', onClick: noop }
+    ])
+    // 两种角色各取各的、互不混入——读屏据此播报「已勾选 / 未勾选」
+    const toggles = within(menu).getAllByRole('menuitemcheckbox')
+    expect(toggles.map((el) => el.textContent)).toEqual(['开', '关'])
+    expect(toggles[0].getAttribute('aria-checked')).toBe('true')
+    expect(toggles[1].getAttribute('aria-checked')).toBe('false') // 显式 false 也要落到属性上
+    expect(within(menu).getAllByRole('menuitem').map((el) => el.textContent)).toEqual(['普通'])
+    const plain = within(menu).getByRole('menuitem', { name: '普通' })
+    expect(plain.getAttribute('aria-checked')).toBeNull()
+    expect(within(menu).queryByRole('menuitemcheckbox', { name: '普通' })).toBeNull()
+    // 开关项照样按名称精确可取、点击照常触发——上面的角色断言不是靠「条目没渲染出来」蒙对的
+    fireEvent.click(within(menu).getByRole('menuitemcheckbox', { name: '关' }))
+    expect(onOff).toHaveBeenCalledTimes(1)
   })
 
   it('hint：文本存在；aria-hidden——不进 menuitem 的可访问名称', () => {

@@ -11,7 +11,9 @@
  *   不断言精确字节值——字节会经操作系统的终端层（Windows 是 ConPTY）转换，精确值以实测为准；
  *   实测值与对照值相等的键写进 meta.notes（ref-match），不相等不判失败、只进 ref-diff 供人工核对。
  * - 复跑模式（有 baseline）：白名单键（拦截落地后）必须不再有字节；其余键与 baseline 完全一致。
- *   appAction 断言留给后续子任务补表（expectActions，不传不断言）。
+ *   appAction 断言经 expectActions 传入（buildProbeExpectActions：只比期望对象里列出的字段），不传不断言。
+ *   每键之后由编排复位（PROBE_RESET_OVERLAYS_JS）——Ctrl+K / Ctrl+/ 会打开浮层，不关则下一键不是
+ *   从干净状态出发。
  *
  * 结果 JSON 形状（app 经 stdout 标记行 PROBE-KEYS-RESULT 交给 runner，runner 落到 --out）：
  *   { keys: [{ key, ptyBytesHex, appAction, activeTabTestId }], verdict, failures: string[], meta }
@@ -61,7 +63,7 @@ export const PROBE_KEYS: readonly ProbeKeyDef[] = [
 
 /**
  * 复跑模式白名单（确认单 2.1 / 2.6 / 2.13 的拦截候选键）：拦截落地后这些键必须不再向 PTY 写字节。
- * 它们的 appAction 断言由后续子任务经 expectActions 补表。
+ * 它们的 appAction 断言见 buildProbeExpectActions。
  */
 export const PROBE_INTERCEPT_WHITELIST: readonly string[] = [
   'Ctrl+K',
@@ -82,9 +84,10 @@ export const PROBE_KEYS_RESULT_PREFIX = 'PROBE-KEYS-RESULT '
 // ── 结果类型 ──────────────────────────────────────────────────────────
 
 /**
- * 应用动作的精确终态（store 可观测状态的快照）。四个必填字段 gitActive / reviewActive / sshActive /
- * activeTaskId 之外多记三项：openTaskIds（关 tab 类动作只有它能看到）、searchOpen（Ctrl+Shift+F 的既有
- * 动作）、termFocused（「焦点是否丢失」——确认单 §10 实测项 1 的第三件事）。
+ * 应用动作的精确终态（store 可观测状态的 DOM 投影）。四个必填字段 gitActive / reviewActive / sshActive /
+ * activeTaskId 之外多记五项：openTaskIds（关 tab 类动作只有它能看到）、searchOpen（Ctrl+Shift+F 的既有
+ * 动作）、paletteOpen / sheetOpen（v2.3.0 S7b：Ctrl+K / Ctrl+/ 拦截落地后的动作终态）、termFocused
+ * （「焦点是否丢失」——确认单 §10 实测项 1 的第三件事）。
  */
 export interface ProbeAppAction {
   gitActive: boolean
@@ -95,6 +98,10 @@ export interface ProbeAppAction {
   openTaskIds: string[]
   /** 面板内搜索浮层是否开着 */
   searchOpen: boolean
+  /** 命令面板是否开着（按 data-testid="command-palette" 是否存在判断） */
+  paletteOpen: boolean
+  /** 快捷键一览是否开着（按 data-testid="shortcut-sheet" 是否存在判断） */
+  sheetOpen: boolean
   /** 活跃终端的 xterm 文本域是否持有键盘焦点 */
   termFocused: boolean
 }
@@ -138,6 +145,19 @@ export interface ProbeKeysResult {
   verdict: 'pass' | 'fail'
   failures: string[]
   meta: ProbeKeysMeta
+  /** 桥接往返的观测（v2.3.0 S7b；复跑模式才有——基线模式不做） */
+  bridge?: ProbeBridgeResult
+}
+
+/**
+ * 桥接往返（装配点 A-11；复跑模式编排末尾）的观测结果：不经 mock 的真实链路
+ * hook → main → preload → renderer → tab 栏「待处理」胶囊。
+ */
+export interface ProbeBridgeResult {
+  /** 权限请求 POST 的 HTTP 状态；请求本身没发成（超时 / 连接被拒）为 null */
+  httpStatus: number | null
+  /** [data-testid="attention-capsule"] 的文本；页面上没有这个元素为 null */
+  capsuleText: string | null
 }
 
 /** 复跑模式的比对基线（--compare 文件；探针结果 JSON 或其子集） */
@@ -191,7 +211,8 @@ const json = (v: unknown): string => JSON.stringify(v)
  * - 空结果、缺键、未知键、重复键、半截回显 → fail；
  * - meta.keyEvents 存在时逐键核对合成 keydown 事件确在终端 textarea 上被观察到 → 否则 fail
  *   （防「键根本没到页面」被读成无字节）；
- * - expectActions（可选）：逐键比对 appAction——只比期望对象里出现的字段（后续子任务可只补关心的字段）。
+ * - expectActions（可选）：逐键比对 appAction——只比期望对象里出现的字段（buildProbeExpectActions 给出复跑用的整表）；
+ * - bridge（可选）：桥接往返的观测与判定（evaluateProbeBridge）——复跑模式必须做并记录，基线模式不做。
  */
 export function evaluateProbeKeys(
   result: ProbeKeysResult,
@@ -264,7 +285,115 @@ export function evaluateProbeKeys(
   }
   for (const key of result.meta.partialEchoes ?? []) failures.push(`partial echo line (unterminated) for ${key}`)
 
+  // 桥接往返（装配点 A-11）：复跑模式必须做并记录；基线模式不做（记了照判）
+  const bridge = result.bridge ?? null
+  if (baseline !== undefined && baseline !== null && bridge === null) {
+    failures.push('bridge round trip not recorded (required in compare mode)')
+  }
+  failures.push(...evaluateProbeBridge(bridge))
+
   return { verdict: failures.length === 0 ? 'pass' : 'fail', failures }
+}
+
+/**
+ * 桥接往返的请求（纯数据；main.ts 只负责发）：向本机活动服务 POST 一条权限请求。
+ * 世代取 1——新建任务后 noteSpawn 把世代推到 1（与 buildSettings 写进 settings 的 URL 同值）；
+ * 任务 id 经 encodeURIComponent（同一写法）。
+ */
+export function buildProbeBridgeRequest(
+  activityPort: number,
+  taskId: string
+): { url: string; init: { method: 'POST'; headers: Record<string, string>; body: string } } {
+  return {
+    url: `http://127.0.0.1:${activityPort}/hook/PermissionRequest?e=1&t=${encodeURIComponent(taskId)}`,
+    init: {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } })
+    }
+  }
+}
+
+/**
+ * 胶囊文本里的待答复条数（首个整数）：TabBar 胶囊是「数字 + 空格 + 标签」，SSH 视图 / 窄窗口下
+ * 只剩数字。没有数字或没有元素为 null。编排的轮询也用它判「到了没有」。
+ */
+export function probeCapsuleCount(capsuleText: string | null): number | null {
+  if (capsuleText === null) return null
+  const match = /\d+/.exec(capsuleText)
+  return match === null ? null : Number(match[0])
+}
+
+/**
+ * 桥接往返的判定：POST 必须成功（HTTP 200），且胶囊显示恰 1 条待答复（本探针只挂起这一条）。
+ * 返回失败信息（空 = 通过）。bridge 为 null = 没做，本函数不判——「是否必须做」由
+ * evaluateProbeKeys 按模式判。
+ */
+export function evaluateProbeBridge(bridge: ProbeBridgeResult | null): string[] {
+  if (bridge === null) return []
+  const failures: string[] = []
+  if (bridge.httpStatus === null) {
+    failures.push('bridge: PermissionRequest POST was not completed (timeout / connection refused)')
+  } else if (bridge.httpStatus !== 200) {
+    failures.push(`bridge: PermissionRequest POST returned HTTP ${bridge.httpStatus} (expected 200)`)
+  }
+  if (bridge.capsuleText === null) {
+    failures.push('bridge: attention capsule not found on page')
+  } else {
+    const count = probeCapsuleCount(bridge.capsuleText)
+    if (count === null) {
+      failures.push(`bridge: attention capsule shows no count, text ${json(bridge.capsuleText)}`)
+    } else if (count !== 1) {
+      failures.push(
+        `bridge: attention capsule shows ${count} pending (expected 1), text ${json(bridge.capsuleText)}`
+      )
+    }
+  }
+  return failures
+}
+
+/**
+ * 复跑模式的 appAction 期望表（v2.3.0 S7b）：白名单键拦截落地后各键应有的动作终态。运行期任务 id
+ * 直接取 tasks[i].id（openTaskIds 的顺序 = 统一 tab 序列里任务 tab 的顺序）。
+ *
+ * 切 tab 的期望按 PROBE_KEYS 的按键顺序逐键推演——每条期望都是「前面各键都正确」之后的状态：
+ * - Ctrl+Tab → 当前位置的下一个；Ctrl+Shift+Tab → 回到原任务（均与 store.cycleTab 同口径：
+ *   推断不出当前位置时向后从 0 起；不足 2 个 tab 时 cycleTab 不动作，不写这两条）；
+ * - Ctrl+1 / Ctrl+3 / Ctrl+9 → 对应序号的任务；任务数不足时 jumpToTab 不动作，停在上一步。
+ * 每条期望只列关心的字段（evaluateProbeKeys 只比期望对象里出现的字段）。
+ */
+export function buildProbeExpectActions(
+  taskIds: readonly string[],
+  activeTaskId: string | null
+): Readonly<Record<string, Partial<ProbeAppAction>>> {
+  const expect: Record<string, Partial<ProbeAppAction>> = {}
+  expect['Ctrl+K'] = { paletteOpen: true }
+  expect['Ctrl+/'] = { sheetOpen: true }
+  // 退路键默认停用（D-4）：不得把命令面板打开
+  expect['Ctrl+Shift+P'] = { paletteOpen: false }
+
+  const n = taskIds.length
+  const start = activeTaskId === null ? -1 : taskIds.indexOf(activeTaskId)
+  // 推得出的当前任务 id；推不出（null）时不为后面的键写期望
+  let cursor: string | null = start >= 0 ? taskIds[start] ?? null : null
+  if (n >= 2) {
+    const next = start < 0 ? 0 : (start + 1) % n
+    cursor = taskIds[next] ?? null
+    expect['Ctrl+Tab'] = { activeTaskId: cursor }
+    cursor = taskIds[(next - 1 + n) % n] ?? null
+    expect['Ctrl+Shift+Tab'] = { activeTaskId: cursor }
+  }
+  const jumps: ReadonlyArray<readonly [string, number]> = [
+    ['Ctrl+1', 0],
+    ['Ctrl+3', 2],
+    ['Ctrl+9', 8]
+  ]
+  for (const [key, index] of jumps) {
+    if (index < n) cursor = taskIds[index] ?? null
+    // 越界：jumpToTab 不动作，停在上一步
+    if (cursor !== null) expect[key] = { activeTaskId: cursor }
+  }
+  return expect
 }
 
 // ── 对照值 notes / baseline 解析 ──────────────────────────────────────
@@ -337,6 +466,7 @@ export function parseProbeKeysBaseline(text: string): { ok: true; baseline: Prob
 // - gitActive / reviewActive：GitPanel 的 mode = reviewActive ? 'worktree' : 'history'，二者互斥
 //   （openReview / activateReview 落 gitActive=false，openGitPanel / activateGit 落 reviewActive=false）；
 // - sshActive：SSH 虚拟 tab 的 aria-selected 即 sshActive（v2.1.6 每连接一个 tab）。
+// - paletteOpen / sheetOpen：两个面板都经 portal 挂 document.body 且带固定 data-testid，直接按存在与否读（S7b）。
 
 /** 终端挂载就绪度：.terminal-hosts 下的终端数 + 活跃终端的 xterm 文本域是否已挂上（返回 JSON 字符串） */
 export const PROBE_READY_JS = `(function () {
@@ -368,6 +498,8 @@ export const PROBE_READ_STATE_JS = `(function () {
     activeTaskId: activeIdx >= 0 && tabIds[activeIdx] !== undefined ? tabIds[activeIdx] : null,
     openTaskIds: tabIds,
     searchOpen: !!q('.terminal-hosts [role="search"]'),
+    paletteOpen: !!q('[data-testid="command-palette"]'),
+    sheetOpen: !!q('[data-testid="shortcut-sheet"]'),
     termFocused: !!(ta && document.activeElement === ta),
     activeTabTestId: selected && selected.hasAttribute('data-task-id') ? selected.getAttribute('data-task-id') : null
   })
@@ -415,4 +547,29 @@ export const PROBE_FOCUS_TERMINAL_JS = `(function () {
   if (!ta) return 'NO-TEXTAREA'
   ta.focus()
   return document.activeElement === ta ? 'FOCUSED' : 'FOCUS-FAILED'
+})()`
+
+/**
+ * 每键之后的复位（v2.3.0 S7b）：关掉命令面板 / 快捷键一览 / 面板内搜索，返回关了哪些（JSON 字符串数组）。
+ * 拦截落地后 Ctrl+K / Ctrl+/ 会打开浮层——不关，下一键会因「有浮层打开」规则不被拦截、字节漏进 PTY。
+ * - 命令面板 / 快捷键一览走 Esc 栈（document 级监听，不依赖焦点在哪）：Esc 派发给 document；
+ * - 面板内搜索不在 Esc 栈里（Esc 由搜索框自己的 onKeyDown 处理）：Esc 直接派发给搜索框。
+ * 关闭是 React 状态更新、异步生效——调用方随后用 PROBE_READ_STATE_JS 确认，再把焦点收回终端。
+ */
+export const PROBE_RESET_OVERLAYS_JS = `(function () {
+  var closed = []
+  var esc = function (target) {
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  }
+  if (document.querySelector('[data-testid="command-palette"]')) { esc(document); closed.push('palette') }
+  if (document.querySelector('[data-testid="shortcut-sheet"]')) { esc(document); closed.push('sheet') }
+  var search = document.querySelector('.terminal-hosts [role="search"]')
+  if (search) { esc(search.querySelector('input') || search); closed.push('search') }
+  return JSON.stringify(closed)
+})()`
+
+/** 读 tab 栏「待处理」胶囊的文本（JSON 字符串；页面上没有这个元素为 'null'）——桥接往返的页面侧观测 */
+export const PROBE_READ_CAPSULE_JS = `(function () {
+  var el = document.querySelector('[data-testid="attention-capsule"]')
+  return JSON.stringify(el ? String(el.textContent || '') : null)
 })()`

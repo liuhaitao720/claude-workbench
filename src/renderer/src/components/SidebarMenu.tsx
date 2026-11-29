@@ -123,7 +123,10 @@ export function SidebarMenu({
           <button
             key={it.label}
             type="button"
-            role="menuitem"
+            // 开关项（给了 checked）用 menuitemcheckbox + aria-checked：读屏才播报得出「已勾选 / 未勾选」；
+            // 没给 checked 的条目保持 menuitem。类名不变——既有样式与选择器不受影响
+            role={it.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
+            aria-checked={it.checked !== undefined ? (it.checked ? 'true' : 'false') : undefined}
             className={it.danger ? 'ctx-menu-item danger' : 'ctx-menu-item'}
             aria-disabled={it.disabled ? 'true' : undefined}
             onClick={() => {

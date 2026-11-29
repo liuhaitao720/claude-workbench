@@ -116,6 +116,19 @@ button {
   font-size: inherit;
 }
 
+/* ── v2.3.0 键盘焦点可见（确认单 6.5）───────────────────────────────────
+   一条全局规则替代逐件写法：键盘聚焦的可聚焦元素都画出外框，粗细 / 颜色 / 偏移同既有的
+   .seg-tab:focus-visible。鼠标点击不触发 :focus-visible——按钮点下去不会闪一圈蓝框。
+   - 排除终端宿主及其内部（.term-host / .ssh-term-host）：xterm 自己表达焦点（光标实心 / 空心），
+     这里的外框会叠成双焦点环。
+   - 排除写在 :where() 里：它的特异度为 0，整条规则只有 :focus-visible 的 (0,1,0)。
+   - 必须写在本文件靠前的位置：同特异性时后声明的获胜——下面既有的逐件写法（.term-search-input、
+     .diff-files、.diff-view 的 outline: none，各有自己的焦点样式）照旧压得过它。 */
+:focus-visible:not(:where(.term-host, .term-host *, .ssh-term-host, .ssh-term-host *)) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .app {
   display: flex;
   height: 100vh;
@@ -459,19 +472,7 @@ button {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  position: relative; /* A3：empty-hint 绝对定位锚点 */
-}
-
-/* A3：零项目零 tab 时显示于主区中部（绝对定位不占布局，不再顶在 TabBar 上方） */
-.empty-hint {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-4);
-  text-align: center;
-  pointer-events: none;
+  position: relative; /* v2.3.0 零项目引导卡（.empty-guide，styles/shell.css）的绝对定位锚点 */
 }
 
 /* ── 任务（项目树子节点，S6-B 单行化：状态点+名称，cwd 移 tooltip） ── */
@@ -735,6 +736,37 @@ button {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+/* ── v2.3.0 错误边界降级面（确认单 5.4；ErrorBoundary.tsx 的 BoundaryFallback）──
+   基础外观：竖排居中的一小块，排布同 .editor-error 这类空态 / 出错提示。只管长相，不管定位——
+   落在哪个槽里由各槽位的规则负责（App 级的三个槽位与浮层见 styles/shell.css）。
+   文字取 --text-1 / --text-2：--text-3 在浅色 --bg-panel 上只有 4.19，过不了 AA（6.8）。 */
+.boundary-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  color: var(--text-1);
+  background: var(--bg-dialog);
+  border-radius: 8px;
+}
+
+.boundary-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+}
+
+/* 错误信息（已截到 200 字符，见 ErrorBoundary）：长路径 / 长消息不许撑破所在的面 */
+.boundary-message {
+  color: var(--text-2);
+  font-size: 12px;
+  word-break: break-word;
 }
 
 /* ── 按钮 ─────────────────────────────── */

@@ -42,6 +42,12 @@
   color: var(--text-3);
 }
 
+/* 悬停行的底色变了，提示色跟着提一档：text-3 在浅色 --bg-sel 上只有 3.80、在 --danger-bg 上 4.26，
+   到不了 4.5；text-2 是 6.42 / 7.20。禁用项不响应悬停高亮，它的提示也不跟着变亮 */
+.ctx-menu-item:not([aria-disabled='true']):hover .ctx-menu-hint {
+  color: var(--text-2);
+}
+
 /* 禁用（aria-disabled，不用原生 disabled：仍可聚焦、读屏可发现）：不响应悬停高亮。
    特异性与 .ctx-menu-item:hover / .ctx-menu-item.danger:hover 相同，靠加载顺序在后取胜 */
 .ctx-menu-item[aria-disabled='true'],

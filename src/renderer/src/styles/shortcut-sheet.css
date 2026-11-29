@@ -1,0 +1,156 @@
+/* ── 快捷键一览（v2.3.0 确认单 2.13；效果图 design/workbench-shell-v1.html 第 3 页底部）──
+   由 ShortcutSheet.tsx import（模块导入顺序恒在 main.tsx 的 styles.css 之后）。
+   面板经 portal 挂 document.body，下列层级落在根层叠上下文，与既有浮层直接可比。
+
+   - 层级照契约 C-13：遮罩 250 / 面板 260——高于命令面板（230 / 240）与右键菜单（200），
+     低于对话框遮罩（300）。
+   - 尺寸照效果图：宽 660px、视口居中、最高 80vh、圆角 10px；窄窗口下宽收到视口减 32px。
+   - 颜色只用 :root 既有令牌；字号 ≥ 12px（6.3）。
+   - 文字对比（按 styles.css 的令牌实测，深 / 浅）：单元格 text-2（10.77 / 8.34）、表头与「+」text-3（5.65 / 4.94）
+     均过 AA。三个标签都不垫同色底、只描边：「生效」ok 字对面板底 8.11 / 5.08，「不劫持」warn 字 9.24 / 4.87。
+     （原先的 ok 字 + ok 底在浅色只有 4.41、warn 字 + warn 底 4.37——同色系的字与底到不了 4.5，
+     :root 又没有更深的绿 / 琥珀文字令牌。） */
+
+.ssheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  background: var(--overlay);
+}
+
+/* 面板槽：定位、层级、外观都在这一层。面板本体（.ssheet）与出错时的降级面（SurfaceBoundary 的
+   fallback）都渲染在槽里——降级面天然落在面板的位置、带面板的外观 */
+.ssheet-slot {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  z-index: 260;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  width: 660px;
+  max-width: calc(100vw - 32px);
+  max-height: 80vh;
+  border-radius: 10px;
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-3);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.ssheet {
+  display: flex;
+  flex-direction: column;
+  /* 作为槽的 flex 子项允许收缩：表格区才能滚动，而不是把面板撑高 */
+  min-height: 0;
+}
+
+/* 标题行：图标 + 标题 + 关闭（关闭按钮沿用全局 .btn-icon） */
+.ssheet-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 10px 8px 14px;
+  border-bottom: 1px solid var(--border-2);
+  color: var(--text-3);
+}
+
+.ssheet-title {
+  color: var(--text-max);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ssheet-head .btn-icon {
+  margin-left: auto;
+}
+
+/* 表格区：唯一的滚动容器 */
+.ssheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 14px 12px;
+}
+
+.ssheet-keys {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.ssheet-keys th {
+  padding: 8px;
+  text-align: left;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--border-2);
+}
+
+.ssheet-keys td {
+  padding: 6px 8px;
+  color: var(--text-2);
+  vertical-align: middle;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+/* 快捷键列不换行；功能列可换行（en 文案较长，末行说明是一整句）——功能列占一半宽度 */
+.ssheet-keys td:first-child {
+  white-space: nowrap;
+  width: 28%;
+}
+
+.ssheet-keys td:last-child {
+  white-space: nowrap;
+  width: 22%;
+}
+
+/* 本期新增（终端聚焦时生效）的行：左侧强调条，对齐效果图的「左侧蓝条」 */
+.ssheet-keys tr[data-tag='active'] td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* 键帽之间的「+」是文本（读屏会念）：text-4 在浅色面板底上只有 4.29，用 text-3（5.65 / 4.94） */
+.ssheet-plus {
+  color: var(--text-3);
+  margin: 0 2px;
+}
+
+/* 键帽 */
+.ssheet-keys kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-3);
+  background: var(--bg-input);
+  color: var(--text-1);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 17px;
+  text-align: center;
+}
+
+/* 「终端聚焦时」标签：生效（绿）/ 不劫持（琥珀）/ 终端内功能（中性）——都是透明底的描边胶囊，
+   颜色编码落在文字与描边上（同色系的字 + 底在浅色下过不了 4.5，见文件头） */
+.ssheet-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border-3);
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.ssheet-tag[data-tag='active'] {
+  color: var(--ok);
+  border-color: var(--ok-border);
+}
+
+.ssheet-tag[data-tag='pass'] {
+  color: var(--warn-text);
+  border-color: var(--warn-border);
+}

@@ -8,6 +8,7 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import type { ConnectionRecord } from '../../../shared/types'
 import { useAppStore, subscribeSshData } from '../store'
 import { useI18n } from '../i18n'
+import { dispatchTerminalShortcut } from '../shortcuts'
 import { loadFontSize } from '../font-size'
 import { loadFontFamily } from '../font-family'
 import { terminalThemeFor, type EffectiveTheme } from '../theme'
@@ -322,6 +323,13 @@ function SshTermPane({ cid, active }: { cid: string; active: boolean }) {
         // 恒复制键/字号 Ctrl+=/-（Shift+Enter 搜索等 claude 专属项不移植）
         term.attachCustomKeyEventHandler((ev) => {
           if (ev.type !== 'keydown') return true
+          // v2.3.0 应用快捷键白名单（shortcuts.ts；与任务终端共用同一张表，确认单 2.2）：命中即拦。
+          // 必须显式 preventDefault + stopPropagation——xterm 丢弃本处理器的返回值
+          if (dispatchTerminalShortcut(ev)) {
+            ev.preventDefault()
+            ev.stopPropagation()
+            return false
+          }
           const t = sshTermCache.get(cid)
           if (t === undefined) return true
           if (

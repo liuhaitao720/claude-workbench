@@ -110,4 +110,26 @@ describe('SurfaceBoundary', () => {
     expectPresent('inside')
     expectAbsent('surface-boundary')
   })
+
+  it('传 dismiss：降级面多一个「关闭」入口（浮层崩了才能把开合状态复位）；不传则没有', () => {
+    shouldThrow = true
+    const dismiss = vi.fn()
+    const { rerender } = render(
+      <SurfaceBoundary dismiss={dismiss}>
+        <Bomb label="inside" />
+      </SurfaceBoundary>
+    )
+    const closeBtn = byId('boundary-dismiss')
+    expect(closeBtn).not.toBeNull()
+    expect(closeBtn?.textContent).toBe('关闭')
+    fireEvent.click(closeBtn as HTMLButtonElement)
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(byId('boundary-retry')).not.toBeNull() // 「重试」仍在
+    rerender(
+      <SurfaceBoundary>
+        <Bomb label="inside" />
+      </SurfaceBoundary>
+    )
+    expectAbsent('boundary-dismiss')
+  })
 })

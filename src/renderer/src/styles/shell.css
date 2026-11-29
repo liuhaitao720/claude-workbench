@@ -1,0 +1,137 @@
+/* ── 壳层装配样式（v2.3.0 确认单 5.4 / 5.5 / 6.7；S8a）──
+   由 App.tsx import（模块导入顺序恒在 main.tsx 的 styles.css 之后）。这里只放 App 级装配件：
+   错误边界的降级面槽位、零项目引导卡、统一浮层宿主。颜色只用 :root 既有令牌；新增文字字号 ≥ 12px（6.3）。
+   .boundary-fallback 的基础外观（竖排居中、文字色、底色与圆角）在 styles.css；这里只写它在各槽位的
+   定位、尺寸与背景。降级面里的错误文案取 --text-2（见 styles.css 的基础样式）：--text-3 在浅色 --bg-panel 上
+   只有 4.19，过不了 AA（6.8）；--text-2 深 12.10 / 浅 7.07。 */
+
+/* ── 浮层槽 ─────────────────────────────────────────────────────────────
+   App 里的浮层挂载点都在 .shell-overlays 里（每个浮层各包一层错误边界）。
+   容器不生成盒子：这些浮层都是 position: fixed 或 portal 到 body，布局与层叠同它们
+   直接挂在 .app 下时完全一致（不能给容器加定位或 pointer-events——会改掉浮层的层叠与可点性）。 */
+.shell-overlays {
+  display: contents;
+}
+
+/* 侧栏边界的降级面：占住侧栏的槽位（宽度同展开态侧栏），主区不跳版。
+   基础样式带 8px 圆角——这里是贴着窗口左缘的整块面，去掉，免得上下的角各缺一块 */
+.app > .boundary-fallback {
+  flex: 0 0 280px;
+  width: 280px;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border-1);
+  border-radius: 0;
+}
+
+/* 主区边界的降级面：顶替终端面板占满主区剩余宽度（右缘竖条在边界外，仍在）。圆角同上，去掉 */
+.main-workspace > .boundary-fallback {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-input);
+  border-radius: 0;
+}
+
+/* 浮层边界的降级面：那个浮层没有渲染出来，位置上顶到弹窗的地方——屏幕中央、
+   压在对话框遮罩（300）之上；只有「重试」，其余界面照常可用。
+   body > 那一项：portal 级浮层自己崩溃时，边界就是 portal 的根（如 AttentionInbox——它把边界直接挂在
+   document.body 下），降级面不在任何槽里；同样按浮层处理，否则会贴着窗口左上角排进文档流 */
+.shell-overlays > .boundary-fallback,
+body > .boundary-fallback {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 400;
+  max-width: min(460px, calc(100vw - 32px));
+  border-radius: 8px;
+  border: 1px solid var(--border-3);
+  background: var(--bg-dialog);
+  box-shadow: var(--shadow-lg);
+}
+
+/* ── 零项目引导卡（6.7；效果图 design/workbench-shell-v1.html「零任务空态」）──
+   挂在 .main-area 里（styles.css 里它已是 position: relative，是这里的定位基准）。
+   说明文字用 --text-3 而不是效果图的 --text-4：--text-4 在浅色底上过不了 AA（6.8）。 */
+.empty-guide {
+  position: absolute;
+  inset: 0;
+  /* 盖在终端面板之上：它 position: relative 且 DOM 在后，层序 auto 的定位元素按树序绘制——
+     不提层级的话卡片会被它的底色盖住，按钮点不到 */
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 铺满主区但不接鼠标事件：右缘竖条、胶囊区照常可点 */
+  pointer-events: none;
+}
+
+.empty-guide-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 460px;
+  padding: 28px 18px;
+  color: var(--text-3);
+  text-align: center;
+  font-size: 12px;
+  /* 外层不接鼠标事件，卡片（含两个按钮）自己接回来 */
+  pointer-events: auto;
+}
+
+.empty-guide-icon {
+  color: var(--text-3);
+}
+
+.empty-guide-title {
+  margin: 0;
+  color: var(--text-2);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.empty-guide-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* 按钮里图标与文字对齐（.btn 自身不是 inline-flex） */
+.empty-guide-acts .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ── 统一浮层宿主（5.5）─────────────────────────────────────────────────
+   右下角的提示都挂在 .toast-host 里纵向堆叠。锚在底部、条数变多时向上长：
+   DOM 序即视觉自上而下，后到的排在前面（ToastHost 按到场序排好）。 */
+.toast-host {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  /* 同 styles.css 里 .review-hint-toast 原本的层级 */
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(460px, calc(100vw - 32px));
+  /* 容器只按内容占大小，但窄提示旁边的空白不能挡住底下界面：容器不接鼠标事件 */
+  pointer-events: none;
+}
+
+.toast-host > * {
+  pointer-events: auto;
+}
+
+/* 宿主内的既有提示改为静态定位：右下角的定位由宿主负责，自身只管外观
+   （styles.css 里 .review-hint-toast 仍是 fixed，不动） */
+.toast-host .review-hint-toast {
+  position: static;
+  right: auto;
+  bottom: auto;
+  z-index: auto;
+}

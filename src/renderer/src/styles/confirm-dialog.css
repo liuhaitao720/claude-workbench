@@ -1,0 +1,21 @@
+/* ── 二次确认对话框（v2.3.0 确认单 4.24）────────────────────────────────
+   由 ConfirmDialog.tsx import（模块导入顺序恒在 main.tsx 的 styles.css 之后）。
+   外观沿用 styles.css 既有的 .dialog-overlay / .dialog / .dialog-title / .dialog-actions / .btn，
+   这里只叠两样：层级（契约 C-13）与正文的可读性。
+   颜色只用 :root 既有令牌；字号 ≥ 12px（6.3）。 */
+
+/* 层级照 C-13：与既有对话框遮罩（.dialog-overlay 300）同级——高于右键菜单（200）、
+   收件箱（160）与命令面板（230 / 240），低于 .sftp-overlay（320）。
+   显式重申而不只靠继承：本文件的层级契约能被测试直接读出。 */
+.confirm-overlay {
+  z-index: 300;
+}
+
+/* 正文说的是「会发生什么」，不是次要提示：比 .dialog-hint 大一号、用二级文字色，
+   行高放宽便于多行阅读 */
+.confirm-body {
+  margin: 0 0 16px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}

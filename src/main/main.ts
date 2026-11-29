@@ -22,14 +22,20 @@ import {
   PROBE_FOCUS_TERMINAL_JS,
   PROBE_KEYS,
   PROBE_KEYS_RESULT_PREFIX,
+  PROBE_READ_CAPSULE_JS,
   PROBE_READ_KEYDOWN_JS,
   PROBE_READ_STATE_JS,
   PROBE_READY_JS,
+  PROBE_RESET_OVERLAYS_JS,
+  buildProbeBridgeRequest,
+  buildProbeExpectActions,
   buildProbeReferenceNotes,
   diffProbeAppAction,
   evaluateProbeKeys,
   extractProbeHex,
   parseProbeKeysBaseline,
+  probeCapsuleCount,
+  type ProbeBridgeResult,
   type ProbeKeyEventSample,
   type ProbeKeyResult,
   type ProbeKeysBaseline,
@@ -520,6 +526,8 @@ async function waitProbeKeyWindow(
  * 键位拦截探针编排（判定全在 probe-keys.ts，这里只有 I/O）：建 3 个任务（启动命令已被覆盖为回显程序）
  * → renderer 开 tab 并聚焦终端 → 预热 → 逐键 sendInputEvent，每键窗口内取回显字节 / 观测锚 / 动作终态
  * → evaluateProbeKeys → 结果 JSON 经 stdout 标记行交给 runner → 清理 → 按结论退出（pass=0 / 否则 1）。
+ * v2.3.0 S7b：每键之后复位（关浮层、收回终端焦点），并把 appAction 期望表交给 evaluateProbeKeys 比对；
+ * 复跑模式在全部按键之后做一次桥接往返（装配点 A-11，见函数体末段）。
  */
 async function runProbeKeys(ctx: AppContext, sink: PtyByteSink): Promise<void> {
   // 复跑基线先校验：坏文件在起任何进程之前就失败
@@ -621,6 +629,27 @@ async function runProbeKeys(ctx: AppContext, sink: PtyByteSink): Promise<void> {
   const notes: string[] = [`warmup ${PROBE_WARMUP_KEY} → ${warmupHex}`]
   const partialEchoes: string[] = []
   const results: ProbeKeyResult[] = []
+  // v2.3.0 S7b：每键之后复位——拦截落地后 Ctrl+K / Ctrl+/ 会打开浮层，不关则下一键因「有浮层打开」
+  // 规则不被拦截、字节漏进 PTY，复跑必败。复位只做 I/O，判定仍全在 probe-keys.ts
+  const resetWaitMs = 150 // 关闭是 React 状态更新（异步生效）：等面板卸载、焦点还原后再确认
+  const resetOverlays = async (): Promise<string> => {
+    const closed = await evalProbeJson<string[]>(win, PROBE_RESET_OVERLAYS_JS, 'reset overlays')
+    await sleep(resetWaitMs)
+    const state = await evalProbeJson<ProbePageState>(win, PROBE_READ_STATE_JS, 'read page state')
+    if (state.paletteOpen || state.sheetOpen || state.searchOpen) {
+      smokeFail(
+        `overlays still open after reset: ${JSON.stringify({ paletteOpen: state.paletteOpen, sheetOpen: state.sheetOpen, searchOpen: state.searchOpen })}`
+      )
+    }
+    const focus = String(await win.webContents.executeJavaScript(PROBE_FOCUS_TERMINAL_JS))
+    if (focus !== 'FOCUSED') smokeFail(`re-focus terminal after reset: ${focus}`)
+    const parts = [...closed]
+    if (!state.termFocused) parts.push('focus-restored')
+    return parts.length > 0 ? parts.join(',') : 'nothing-to-reset'
+  }
+  // appAction 期望表：按按键顺序推演，起点取开测前的活跃任务（运行期任务 id 即 tasks[i].id）
+  const startState = await evalProbeJson<ProbePageState>(win, PROBE_READ_STATE_JS, 'read page state')
+  const expectActions = buildProbeExpectActions(taskIds, startState.activeTaskId)
   for (const def of PROBE_KEYS) {
     // 上一键若把焦点带离终端（开了浮层等）：收回焦点再测，并留痕
     const pre = await evalProbeJson<ProbePageState>(win, PROBE_READ_STATE_JS, 'read page state')
@@ -654,6 +683,42 @@ async function runProbeKeys(ctx: AppContext, sink: PtyByteSink): Promise<void> {
     console.log(`[probe-keys] ${def.key.padEnd(15)} bytes=${extracted.hex === '' ? 'none' : extracted.hex} app-action=${changed.join(',') || 'none'}`)
     const dead = taskIds.filter((id) => !ctx.pty.isRunning(id))
     if (dead.length > 0) smokeFail(`echo process exited during ${def.key}: ${dead.join(', ')}`)
+    // 每键之后复位（见 resetOverlays）：本键的动作终态已在上面取完，复位不改本键的记录
+    notes.push(`reset-after:${def.key}: ${await resetOverlays()}`)
+  }
+
+  // v2.3.0 桥接往返（装配点 A-11；只在复跑模式做——它会留下一个待答复任务，故放在全部按键之后）：
+  // 向本机活动服务 POST 一条权限请求，经 hook → main → preload → renderer → 胶囊 的真实链路回到页面。
+  // 判定全在 probe-keys.ts（evaluateProbeKeys 读 result.bridge），这里只有 I/O
+  const bridgePostTimeoutMs = 5000 // 可作答 hook 在极端配置下会挂起响应，探针不能被它卡住
+  const bridgeWaitMs = 8000 // 事件经 IPC 到页面是异步的：等胶囊显示 1 条
+  const [firstTaskId] = taskIds
+  const runBridgeRoundTrip = async (): Promise<ProbeBridgeResult> => {
+    await ctx.activity.ready() // 端口确定（ready 前为 0）
+    const { url, init } = buildProbeBridgeRequest(ctx.activity.port, firstTaskId)
+    let httpStatus: number | null = null
+    try {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(bridgePostTimeoutMs) })
+      httpStatus = res.status
+      await res.arrayBuffer()
+    } catch (err) {
+      console.error(`[probe-keys] bridge POST failed: ${err instanceof Error ? err.name : 'Error'}`)
+    }
+    const deadline = Date.now() + bridgeWaitMs
+    let capsuleText: string | null = null
+    for (;;) {
+      capsuleText = await evalProbeJson<string | null>(win, PROBE_READ_CAPSULE_JS, 'read attention capsule')
+      if (probeCapsuleCount(capsuleText) === 1 || Date.now() >= deadline) break
+      await sleep(100)
+    }
+    return { httpStatus, capsuleText }
+  }
+  const bridge = baseline === null ? null : await runBridgeRoundTrip()
+  if (bridge !== null) {
+    // activity 只进日志供分辨「hook 没到」还是「到了但胶囊没更新」，不进判定
+    console.log(
+      `[probe-keys] bridge POST http=${bridge.httpStatus ?? 'n/a'} capsule=${JSON.stringify(bridge.capsuleText)} activity=${String(ctx.activity.current(firstTaskId))}`
+    )
   }
 
   const result: ProbeKeysResult = {
@@ -666,9 +731,10 @@ async function runProbeKeys(ctx: AppContext, sink: PtyByteSink): Promise<void> {
       notes: [...notes, ...buildProbeReferenceNotes({ keys: results })],
       keyEvents,
       ...(partialEchoes.length > 0 ? { partialEchoes } : {})
-    }
+    },
+    ...(bridge !== null ? { bridge } : {})
   }
-  const evaluation = evaluateProbeKeys(result, baseline)
+  const evaluation = evaluateProbeKeys(result, baseline, expectActions)
   result.verdict = evaluation.verdict
   result.failures = evaluation.failures
   console.log(`[probe-keys] ${baseline === null ? 'baseline' : 'compare'} verdict=${result.verdict}`)

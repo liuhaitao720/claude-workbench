@@ -221,9 +221,10 @@ describe('任务行操作（S6-B：⋯ 溢出菜单 + 单行化）', () => {
   it('单击任务行主区=开 tab；× 关闭并停止运行中任务；菜单无「打开」项（v0.5① 与单击重复移除）', async () => {
     const api = await renderWithProject(gitProject, [runner])
     fireEvent.click((taskRow('tr') as HTMLElement).querySelector('.task-main') as HTMLElement)
-    const tab = await screen.findByRole('tab')
-    // v2.1.6：任务 tab 标题=项目名-任务名
-    expect(within(tab).getByText('GitProj-runner')).toBeDefined()
+    // v2.1.6：任务 tab 标题=项目名-任务名。v2.3.0（确认单 3.1）标题拆成两级 span
+    //（.tab-proj 项目名 + .tab-task 任务名），完整串不再是单个文本节点——改从可访问名称与 title 取
+    const tab = await screen.findByRole('tab', { name: 'GitProj-runner' })
+    expect(tab.getAttribute('title')).toBe('GitProj-runner')
     fireEvent.click(within(tab).getByRole('button', { name: '×' }))
     await waitFor(() => expect(screen.queryByRole('tab')).toBeNull())
     expect(taskRow('tr')).toBeDefined() // 任务行仍在（可恢复）
@@ -316,8 +317,10 @@ describe('项目树折叠（v0.1.2 行为保持：CSS 隐藏保挂载）', () =>
     const children = node.querySelector('.project-children') as HTMLElement
     fireEvent.click(within(node).getByRole('button', { name: /折叠 GitProj 的任务/ }))
     await waitFor(() => expect(children.style.display).toBe('none'))
-    expect(screen.getByRole('tab')).toBeDefined() // tab 与终端面板不受折叠影响
-    expect(within(screen.getByRole('tab')).getByText('GitProj-runner')).toBeDefined()
+    // tab 与终端面板不受折叠影响：tab 仍在，标题仍是「项目名-任务名」（v2.3.0 确认单 3.1：
+    // 标题拆成两级 span，完整串在可访问名称与 title 上——不再 getByText 整串）
+    const tab = screen.getByRole('tab', { name: 'GitProj-runner' })
+    expect(tab.getAttribute('title')).toBe('GitProj-runner')
   })
 })
 
@@ -376,16 +379,24 @@ describe('单任务跳过权限确认（v0.3.1：--dangerously-skip-permissions�
     const api = await renderWithProject(gitProject, [flagged])
     expect(taskRow('tk')!.querySelector('.skip-perm-badge')).not.toBeNull()
 
-    // 开 → 关
+    // 开 → 关：v2.3.0（确认单 4.26）开关项是 menuitemcheckbox + aria-checked；关闭不二次确认（4.24）
     fireEvent.click(within(taskRow('tk')!).getByRole('button', { name: '任务操作' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: /跳过权限确认：开（点击关闭）/ }))
+    fireEvent.click(
+      screen.getByRole('menuitemcheckbox', { name: /跳过权限确认：开（点击关闭）/, checked: true })
+    )
     await waitFor(() => expect(api.setTaskSkipPermissions).toHaveBeenCalledWith('tk', false))
     await waitFor(() => expect(taskRow('tk')!.querySelector('.skip-perm-badge')).toBeNull())
 
-    // 关 → 开
+    // 关 → 开：v2.3.0（确认单 4.24）开启是安全姿态变更——先弹 alertdialog 二次确认，点「确认」才落
     fireEvent.click(within(taskRow('tk')!).getByRole('button', { name: '任务操作' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: /跳过权限确认：关（点击开启）/ }))
+    fireEvent.click(
+      screen.getByRole('menuitemcheckbox', { name: /跳过权限确认：关（点击开启）/, checked: false })
+    )
+    const confirm = screen.getByRole('alertdialog')
+    expect(api.setTaskSkipPermissions).not.toHaveBeenCalledWith('tk', true) // 未确认前不落
+    fireEvent.click(within(confirm).getByRole('button', { name: '确认' }))
     await waitFor(() => expect(api.setTaskSkipPermissions).toHaveBeenCalledWith('tk', true))
+    await waitFor(() => expect(taskRow('tk')!.querySelector('.skip-perm-badge')).not.toBeNull()) // ⚡ 徽标随「开」回来
   })
 
   it('默认不勾选 → createTask 不带 skipPermissions（安全默认）', async () => {
@@ -639,7 +650,8 @@ describe('v3.2 事件驱动视觉状态（四态：busy 黄转圈/awaiting 红/i
     await act(async () => {
       emitTaskData({ taskId: 'tv6', data: 'working...' })
     })
-    // 字节启发是渲染期计算（useNow 1s 自刷新驱动重渲染），等下一跳再断言
+    // 字节启发是渲染期计算：v2.3.0（6.9）起由共享时钟 useSharedClock（1s tick，取代每行一个的
+    // useNow 定时器）驱动重渲染，等下一跳再断言
     await waitFor(() => expect(visual('tv6')).toBe('busy'), { timeout: 4_000, interval: 200 })
     expect(visual('tv7')).toBe('idle') // 无字节记录 → 绿（兜底永不产生红）
   })

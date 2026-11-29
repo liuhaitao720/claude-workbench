@@ -1,0 +1,448 @@
+/* ── TabBar 壳层（v2.3.0 确认单 1.12 / 1.13 / 3.1–3.7 / 4.28 / 6.3；效果图 design/workbench-shell-v1.html 第 1、2 页）──
+   由 TabBar.tsx import（模块导入顺序恒在 main.tsx 的 styles.css 之后）：同特异性的 .tabbar 在此覆盖，
+   styles.css 的 tab 栏那一段不动。
+   待处理收件箱（AttentionInbox.tsx）的样式也在本文件末段。
+
+   - 结构：.tabbar（壳，容器查询容器）= .tabbar-tabs（role=tablist，唯一的横向滚动容器）
+     + .tab-cap（胶囊区：固定在右端，不随 tab 内层滚动）。
+   - tab 栏高度不变（min-height 34px）：tab 溢出时由内层滚动，滚动条隐藏——否则滚动条会把整栏撑高。
+   - 颜色只用 :root 既有令牌；字号 ≥ 12px（6.3）。对比度按 styles.css 的令牌实测（深 / 浅）：
+       · 胶囊区底用 --bg-app：--text-3 在浅色 --bg-panel 上只有 4.19，在 --bg-app 上 4.53 才过 AA；
+       · 任务名 --text-2（12.10 / 7.07）；项目名也是 --text-2——效果图的 --text-3 在浅色 --bg-panel 上
+         只有 4.19，过不了 AA（6.8）。两级靠字号拉开：项目名 12px、任务名 13px；
+       · 「待答复」文字用 --danger-text（在 --danger-bg 上 7.48 / 4.66）——效果图的 --dot-await
+         作文字在浅色只有 3.14，只用于非文字的红条与圆点。
+   - 两级标题的空间降级（3.1）与窄窗口降级（3.5）都走容器查询，容器 = .tabbar（宽度即主区宽度）。 */
+
+/* ── 壳与滚动容器 ───────────────────────────────────────────────────── */
+
+.tabbar {
+  position: relative; /* 读屏文本（.tabbar-live）的定位基准 */
+  container-type: inline-size;
+  container-name: tabbar;
+  overflow: visible; /* 滚动交给 .tabbar-tabs：原先的 overflow-x:auto 会在 tab 溢出时撑高整栏 */
+}
+
+.tabbar-tabs {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.tabbar-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* 键盘焦点（6.5）：外框本身来自 styles.css 的全局 :focus-visible 规则。tab 拉伸填满滚动容器的整个高度，
+   外扩的环上下会被容器裁掉——这里改成内缩 2px，四边都画得出来（环落在 padding 区里，不压文字与关闭按钮） */
+.tabbar-tabs .tab:focus-visible {
+  outline-offset: -2px;
+}
+
+/* 读屏文本：全应用唯一的礼貌级 live region（6.6）与连接状态的状态文案——视觉上不占位、读屏可读 */
+.tabbar-live,
+.tab-cap-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── 任务 tab：两级标题（3.1）────────────────────────────────────────── */
+
+/* .tab 的既有规则（styles.css）保留；这里只加任务 tab 的两级标题与收缩规则 */
+.tab.task-tab {
+  position: relative; /* 顶部红条的定位基准 */
+  flex: 0 1 auto;
+  min-width: 92px;
+  max-width: 260px;
+  white-space: nowrap;
+}
+
+/* 空间不足时只对非活动 tab 的任务名做省略：活动 tab 不收缩 */
+.tab.task-tab.active {
+  flex-shrink: 0;
+  max-width: none;
+}
+
+/* 原来的 160px 上限是给整串「项目-任务」的；两级后由子项各自约束 */
+.tab.task-tab .tab-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: none;
+  min-width: 0;
+}
+
+.tab-proj {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.tab-sep2 {
+  flex: none;
+  color: var(--text-4);
+}
+
+.tab-task {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+
+.tab.task-tab.active .tab-task {
+  color: var(--text-max);
+}
+
+/* ── 待答复 tab（3.2 / 4.28）：形状由 TaskStatusDot 提供，这里加文字与顶部红条 ───── */
+
+.tab.task-tab.awaiting {
+  background: var(--danger-bg);
+}
+
+/* 项目名 / 任务名都是 --text-2，在 --danger-bg 上 9.48 / 7.20，待答复 tab 里不用另提 */
+
+.tab-await-label {
+  flex: none;
+  color: var(--danger-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tab-await-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--dot-await);
+  pointer-events: none;
+}
+
+/* 非活动的待答复 tab：红条下垫一条同色线，位置与活动 tab 的 accent 线相同 */
+.tab.task-tab.awaiting:not(.active) {
+  box-shadow: inset 0 2px 0 var(--dot-await);
+}
+
+/* 轻微脉冲，只在系统允许动效时启用（4.28） */
+@media (prefers-reduced-motion: no-preference) {
+  .tab-await-bar {
+    animation: tab-await-pulse 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes tab-await-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+/* ── 胶囊区（3.3 / 3.4）：右端固定，不随 tab 滚动 ──────────────────────── */
+
+.tab-cap {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 0 6px;
+  border-left: 1px solid var(--border-2);
+  background: var(--bg-app);
+}
+
+.tab-cap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tab-cap-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+/* 禁用（aria-disabled，照命令面板先例：仍可聚焦、读屏可发现） */
+.tab-cap-btn[aria-disabled='true'],
+.tab-cap-btn[aria-disabled='true']:hover {
+  background: none;
+  color: var(--text-4);
+  cursor: default;
+}
+
+.tab-cap-btn svg {
+  flex: none;
+}
+
+/* 待处理计数（1.12）：数字单独成段，窄窗口时只留图标 + 数字（3.5） */
+.tab-cap-n {
+  min-width: 12px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tab-cap-attn.has-pending,
+.tab-cap-attn.has-pending:hover {
+  background: var(--danger-bg);
+  border-color: var(--btn-danger-border);
+  color: var(--danger-text-strong);
+  font-weight: 600;
+}
+
+/* 收件箱开着（无待处理时）：与悬停同一观感，表示「按下的就是它」 */
+.tab-cap-attn.is-open:not(.has-pending) {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+/* 连接状态（3.3）：当前前台任务所属连接的状态——圆点 + 文案；
+   圆点同时用形状区分（实心 = 已连接 / 进行中，空心环 = 断连），不只靠颜色 */
+.tab-cap-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.tab-cap-conn[data-state='connecting'],
+.tab-cap-conn[data-state='reconnecting'] {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--text-2);
+}
+
+.tab-cap-conn[data-state='offline'] {
+  background: var(--bg-sel);
+  border-color: var(--border-3);
+  color: var(--text-2);
+}
+
+.tab-cap-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dot-gray);
+}
+
+.tab-cap-conn[data-state='connected'] .tab-cap-dot {
+  background: var(--ok-dot);
+}
+
+.tab-cap-conn[data-state='connecting'] .tab-cap-dot,
+.tab-cap-conn[data-state='reconnecting'] .tab-cap-dot {
+  background: var(--dot-busy);
+}
+
+.tab-cap-conn[data-state='offline'] .tab-cap-dot {
+  background: transparent;
+  border: 2px solid var(--dot-gray);
+}
+
+/* ── 空间降级（容器 = .tabbar，宽度即主区宽度）────────────────────────── */
+
+/* 3.1 第二级：主区比默认窗口的主区（1200 − 侧栏 280 = 920）更窄时整体隐藏项目名；
+   悬停的 title 始终是完整的「项目-任务」。项目名先让位，任务名的省略（上面的 flex 收缩）排在其后。 */
+@container tabbar (max-width: 919px) {
+  .tab-proj,
+  .tab-sep2 {
+    display: none;
+  }
+}
+
+/* 3.5 第三级：主区 < 900px——待处理只显示图标 + 数字，连接状态只显示圆点 */
+@container tabbar (max-width: 899px) {
+  .tab-cap-label {
+    display: none;
+  }
+
+  .tab-cap-conn-text {
+    display: none;
+  }
+
+  .tab-cap-conn {
+    padding: 0 6px;
+  }
+}
+
+/* ── 待处理收件箱（1.8 / 1.12 / 1.14；效果图第 2 页）─────────────────────
+   经 portal 挂 document.body、固定定位到胶囊下方（坐标由 AttentionInbox.tsx 计算）。
+   层级照契约 C-13：160——高于 .rail-peek(150)，低于右键菜单(200) / 命令面板(230 / 240) / 对话框(300)。
+   尺寸照效果图：宽 400px（与 AttentionInbox.tsx 的 INBOX_WIDTH 一致，定位按它右缘对齐）、最高 440px。
+   文字对比度（深 / 浅，底 --bg-dialog）：任务名 --text-1 13.13 / 15.80；种类 / 项目 / 页脚 --text-3
+   5.65 / 4.94；「已等」--danger-text 8.49 / 5.40。选中行底是 --bg-sel：副文案提到 --text-2（9.56 / 6.42）、
+   「已等」提到 --danger-text-strong（9.27 / 4.94）——--text-3 与 --danger-text 在浅色 --bg-sel 上不到 4.5。 */
+
+.inbox {
+  position: fixed;
+  z-index: 160;
+  display: flex;
+  flex-direction: column;
+  width: 400px;
+  max-width: calc(100vw - 16px);
+  max-height: min(440px, 70vh);
+  border-radius: 8px;
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-3);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.inbox-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-2);
+  color: var(--text-max);
+  font-weight: 600;
+}
+
+.inbox-head svg {
+  flex: none;
+  color: var(--danger-text);
+}
+
+.inbox-count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* 列表是唯一的滚动容器 */
+.inbox-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  overflow: auto;
+}
+
+/* 键盘焦点（6.5）：列表贴满收件箱的左右内缘，外扩的环左右会被 .inbox（overflow: hidden）裁掉——
+   内缩 2px，落在内边距里，不压条目 */
+.inbox-list:focus-visible {
+  outline-offset: -2px;
+}
+
+/* 条目：[状态点][任务名 + 项目名 / 种类……撑开][已等 右对齐]；长文案各自省略、不换行 */
+.inbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.inbox-row:hover,
+.inbox-row[aria-selected='true'] {
+  background: var(--bg-sel);
+}
+
+.inbox-row .status-dot {
+  flex: none;
+}
+
+.inbox-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.inbox-name {
+  display: block;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-proj,
+.inbox-kind {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.inbox-kind {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-wait {
+  flex: none;
+  color: var(--danger-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 当前项（悬停与键盘高亮同一个状态：aria-selected）——浅色 --bg-sel 上副文案与「已等」各提一档 */
+.inbox-row:hover .inbox-proj,
+.inbox-row:hover .inbox-kind,
+.inbox-row[aria-selected='true'] .inbox-proj,
+.inbox-row[aria-selected='true'] .inbox-kind {
+  color: var(--text-2);
+}
+
+.inbox-row:hover .inbox-wait,
+.inbox-row[aria-selected='true'] .inbox-wait {
+  color: var(--danger-text-strong);
+}
+
+.inbox-empty {
+  padding: 20px 14px;
+  color: var(--text-3);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* 页脚：↑↓ 选择 ｜ Enter 前往 ｜ Esc 关闭（空态只留 Esc 关闭） */
+.inbox-foot {
+  flex: none;
+  display: flex;
+  gap: 14px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border-2);
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}

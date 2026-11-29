@@ -31,9 +31,9 @@ import { SshConnectionDialog } from './SshConnectionDialog'
  *   行高亮（左缘 accent 条 + aria-current="true"）
  * - 折叠 rail：🔍 展开+聚焦搜索 / 服务器首字母头像（当前 cid 高亮，右下状态
  *   角标对齐 .rail-server-dot 用法）/ ⚙ / ☰ 展开
- * - 快捷键：本组件挂载期间 ProjectSidebar 已卸载（其 window keydown 随之消失）
- *   ——必须自挂 Ctrl+B 折叠、Ctrl+F 展开并聚焦搜索；isTypingTarget 守卫照抄
- *   ProjectSidebar 并把终端宿主判定扩展到 .term-host 与 .ssh-term-host
+ * - 快捷键：本组件挂载期间 ProjectSidebar 已卸载——Ctrl+F 的聚焦请求（v2.3.0 起由快捷键
+ *   注册表发成 store 信号）由本组件消费（展开 + 聚焦过滤框）；Ctrl+B 折叠由注册表直接调
+ *   store 完成。「焦点在输入框 / 终端宿主（.term-host 与 .ssh-term-host）内不劫持」的守卫在注册表里
  */
 export function SshServerSidebar() {
   const t = useI18n()
@@ -86,31 +86,18 @@ export function SshServerSidebar() {
     }
   }, [railCollapsed, pendingSearchFocus])
 
-  // ── 快捷键：Ctrl+B 折叠 / Ctrl+F 展开并聚焦搜索（ProjectSidebar 已卸载，
-  //    本组件自挂 window keydown）。焦点在输入框/可编辑区或终端宿主
-  //    （.term-host 任务终端 / .ssh-term-host 纯 SSH 终端）内不劫持 ──
+  // ── v2.3.0：「聚焦侧栏搜索」请求（Ctrl+F，由快捷键注册表发成 store 信号）——SSH 视图下开发侧栏
+  //    是卸载的，这里是本视图的消费者。与原自挂的 Ctrl+F 同一两拍：先展开侧栏，展开后的下一帧
+  //    聚焦过滤框（落在上面的 pendingSearchFocus effect 里）。只对挂载之后的变化动作：挂载时已有的
+  //    请求不重放，免得一进 SSH 视图就抢焦点 ──
+  const searchFocusTick = useAppStore((s) => s.sidebarSearchFocusTick)
+  const seenSearchFocusTick = useRef(searchFocusTick)
   useEffect(() => {
-    const isTypingTarget = (e: KeyboardEvent): boolean => {
-      const el = e.target
-      if (!(el instanceof HTMLElement)) return false
-      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable) return true
-      return el.closest('.term-host') !== null || el.closest('.ssh-term-host') !== null
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
-      if (isTypingTarget(e)) return
-      const k = e.key.toLowerCase()
-      if (k === 'b') {
-        setSidebarCollapsed(useAppStore.getState().uiSettings.sidebarCollapsedPersist !== true)
-      } else if (k === 'f') {
-        e.preventDefault() // 拦下浏览器查找
-        setSidebarCollapsed(false)
-        setPendingSearchFocus(true)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [setSidebarCollapsed])
+    if (seenSearchFocusTick.current === searchFocusTick) return
+    seenSearchFocusTick.current = searchFocusTick
+    setSidebarCollapsed(false)
+    setPendingSearchFocus(true)
+  }, [searchFocusTick, setSidebarCollapsed])
 
   // ── 过滤与分组（v2.1.6：按目录/分组收纳——连接档案的 group 字段；空=未分组）──
   const q = query.trim().toLowerCase()

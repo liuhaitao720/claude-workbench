@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { ConnectionRecord, ConnectionRuntimeState, ProjectRecord, TaskRecord } from '../../../shared/types'
 import type { MessageKey } from '../../../shared/i18n'
@@ -9,6 +9,7 @@ import { TaskStatusDot } from './TaskStatusDot'
 import { SidebarMenu } from './SidebarMenu'
 import type { MenuItemDef } from './SidebarMenu'
 import { connStateText } from './statusVisual'
+import { ConfirmDialog } from './ConfirmDialog'
 import { RemoteProjectDialog } from './RemoteProjectDialog'
 
 /** 时间分组阈值（S6-C）：项目内任务数 > 该值才启用分组，≤3 平铺（可调常量） */
@@ -377,6 +378,10 @@ function ProjectNode({
   const [renaming, setRenaming] = useState(false)
   const [draft, setDraft] = useState(project.name)
   const menuBtnRef = useRef<HTMLButtonElement>(null)
+  /** 右键菜单光标锚点（null=由 ⋯ 按钮定位）——与服务器节点同一套双入口（3.9=a）；4.21 */
+  const [ctxAnchor, setCtxAnchor] = useState<{ x: number; y: number } | null>(null)
+  /** 占位 ref：右键锚点模式下满足 SidebarMenu 的 triggerRef 契约（终端右键菜单先例） */
+  const nullBtnRef = useRef<HTMLButtonElement>(null)
   const menuKey = `project:${project.id}`
   const menuOpen = openKey === menuKey
 
@@ -386,6 +391,12 @@ function ProjectNode({
     setRenaming(false)
   }
 
+  const closeMenu = () => {
+    setOpenKey(null)
+    setCtxAnchor(null)
+  }
+
+  // ⋯ 与右键共用这一份（4.21「同源」）；危险项恒在分隔线下方（4.22）
   const menuItems: MenuItemDef[] = [
     { label: t('tree.newTask'), onClick: () => onNewTask(project.id) },
     ...(project.isGit
@@ -410,6 +421,7 @@ function ProjectNode({
         ]
       : []),
     { label: t('tree.rename'), onClick: () => setRenaming(true) },
+    '-', // 4.22：危险项置于分隔线下方
     {
       label: t('tree.remove'),
       danger: true,
@@ -426,7 +438,16 @@ function ProjectNode({
       className={project.id === selectedProjectId ? 'project-row selected' : 'project-row'}
       data-project-id={project.id}
     >
-      <div className="project-node-main">
+      {/* 右键挂在项目头行（不含其下的任务行——那些行有自己的菜单）；重命名输入框里的右键不拦截（4.23） */}
+      <div
+        className="project-node-main"
+        onContextMenu={(e) => {
+          if (isTextEntry(e.target)) return
+          e.preventDefault()
+          setCtxAnchor({ x: e.clientX, y: e.clientY })
+          setOpenKey(menuKey)
+        }}
+      >
         <button
           type="button"
           className="tree-caret"
@@ -470,13 +491,19 @@ function ProjectNode({
               ref={menuBtnRef}
               ariaLabel={t('tree.projectActions')}
               open={menuOpen}
-              onToggle={() => setOpenKey(menuOpen ? null : menuKey)}
+              onToggle={() => {
+                if (menuOpen) closeMenu()
+                else {
+                  setCtxAnchor(null) // 由按钮定位：清掉上一次右键留下的锚点
+                  setOpenKey(menuKey)
+                }
+              }}
             />
           </>
         )}
       </div>
       {menuOpen && (
-        <SidebarMenu triggerRef={menuBtnRef} items={menuItems} onClose={() => setOpenKey(null)} />
+        <SidebarMenu triggerRef={ctxAnchor !== null ? nullBtnRef : menuBtnRef} items={menuItems} onClose={closeMenu} anchor={ctxAnchor ?? undefined} />
       )}
       {/* 折叠用 CSS 隐藏而非条件卸载（v0.1.2 评审 F5）：保留子树本地状态——
           重命名草稿/删除确认勾选不因误点折叠丢失 */}
@@ -529,11 +556,18 @@ function byLastActiveDesc(a: TaskRecord, b: TaskRecord): number {
 }
 
 function TaskFlatList({ tasks }: { tasks: TaskRecord[] }) {
+  /** 菜单态在这里按行派生成布尔值再下传——TaskRow 自己不订 context（见 TaskRow 的 memo 说明） */
+  const { openKey, setOpenKey } = useContext(MenuOpenCtx)
   const sorted = [...tasks].sort(byLastActiveDesc)
   return (
     <ul className="task-rows">
       {sorted.map((t) => (
-        <TaskRow key={t.id} task={t} />
+        <TaskRow
+          key={t.id}
+          task={t}
+          menuOpen={openKey === `task:${t.id}`}
+          onMenuKeyChange={setOpenKey}
+        />
       ))}
     </ul>
   )
@@ -541,6 +575,7 @@ function TaskFlatList({ tasks }: { tasks: TaskRecord[] }) {
 
 function TaskGroups({ tasks }: { tasks: TaskRecord[] }) {
   const t = useI18n()
+  const { openKey, setOpenKey } = useContext(MenuOpenCtx)
   /** 组折叠集（默认全展开；同 F5 原则用 display 隐藏保挂载） */
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<GroupKey>>(new Set())
 
@@ -579,7 +614,12 @@ function TaskGroups({ tasks }: { tasks: TaskRecord[] }) {
             </button>
             <ul className="task-rows" style={folded ? { display: 'none' } : undefined}>
               {list.map((t) => (
-                <TaskRow key={t.id} task={t} />
+                <TaskRow
+                  key={t.id}
+                  task={t}
+                  menuOpen={openKey === `task:${t.id}`}
+                  onMenuKeyChange={setOpenKey}
+                />
               ))}
             </ul>
           </div>
@@ -589,10 +629,36 @@ function TaskGroups({ tasks }: { tasks: TaskRecord[] }) {
   )
 }
 
-// ── 任务行（单行化 + ⋯ 菜单 + 双击重命名 + active 高亮） ────────────────
+// ── 任务行（单行化 + ⋯ 菜单 + 右键菜单 + 双击重命名 + active 高亮） ──────────────
 
-function TaskRow({ task }: { task: TaskRecord }) {
+/**
+ * 右键事件的目标是不是文本输入框。是则调用方不拦截（确认单 4.23）——重命名输入框里的右键要留给
+ * 系统的文本菜单，否则右键粘贴失效。只认 INPUT / TEXTAREA（树里没有别的可编辑控件）。
+ */
+function isTextEntry(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
+}
+
+/**
+ * TaskRow 用 memo 包住：菜单开合（openKey 由 ProjectTree 持有）只应重渲菜单所属的那一行，不是整棵树。
+ * 为此 props 必须稳定且按行派生——`menuOpen` 是布尔值、`onMenuKeyChange` 是 useState 的 setter（引用恒定）、
+ * `task` 是 store 里的同一条记录。行内**不能**自己 useContext(MenuOpenCtx)：Provider 的 value 每次
+ * ProjectTree 渲染都是新对象，而 context 变化会绕过 memo——包了等于没包。所以菜单态由列表组件下传。
+ */
+const TaskRow = memo(function TaskRow({
+  task,
+  menuOpen,
+  onMenuKeyChange
+}: {
+  task: TaskRecord
+  /** 本行的菜单（⋯ 或右键）是否开着——父级按 openKey === 本行 key 派生 */
+  menuOpen: boolean
+  /** 换开 / 关闭本行菜单（同树互斥的入口；传 null 即关） */
+  onMenuKeyChange: (key: string | null) => void
+}) {
   const t = useI18n()
+  /** 行主区的单击用它（既有路径）；右键的「打开 / 切换」在点击时读 store，不走这条订阅 */
   const openTaskAutoResume = useAppStore((s) => s.openTaskAutoResume)
   const stopTaskFlow = useAppStore((s) => s.stopTaskFlow)
   const resumeTaskFlow = useAppStore((s) => s.resumeTaskFlow)
@@ -602,12 +668,29 @@ function TaskRow({ task }: { task: TaskRecord }) {
   /** v1.4 徽标文案：provider 名（档案已删则回退 id——语义仍是"指定了 provider"） */
   const providers = useAppStore((s) => s.providers)
   const activeTaskId = useAppStore((s) => s.activeTaskId)
-  const { openKey, setOpenKey } = useContext(MenuOpenCtx)
+  /** 所属项目的连接档案（只有远程任务有）——右键菜单据此决定给不给「在 SSH 终端中打开」。
+   *  选择器返回原始值：只在任务归属变化时重渲，projects 数组别处变动不影响这一行 */
+  const connectionId = useAppStore(
+    (s) => s.projects.find((p) => p.id === task.projectId)?.connectionId
+  )
   const [renaming, setRenaming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [providerOpen, setProviderOpen] = useState(false)
+  /** 4.24：「跳过权限确认」关 → 开 的二次确认框开着 */
+  const [confirmSkip, setConfirmSkip] = useState(false)
   const [draft, setDraft] = useState(task.name)
   const menuBtnRef = useRef<HTMLButtonElement>(null)
+  /** 右键菜单光标锚点（null=由 ⋯ 按钮定位）——与服务器节点同一套双入口（3.9=a） */
+  const [ctxAnchor, setCtxAnchor] = useState<{ x: number; y: number } | null>(null)
+  /** 占位 ref：右键锚点模式下满足 SidebarMenu 的 triggerRef 契约（终端右键菜单先例） */
+  const nullBtnRef = useRef<HTMLButtonElement>(null)
+  /**
+   * 行主按钮：二次确认框关闭后焦点回到这里。不能还给菜单的 ⋯ 按钮——那时菜单已卸载、鼠标也离开了行，
+   * 按钮是 display:none（styles.css .row-more），focus 是空操作。也不用给行本身加 tabindex 来承接：
+   * 带 tabindex 的元素鼠标一点就获焦，点行内空白会让 ⋯ 在鼠标移走后常显（任务范围外的行为变化）。
+   * 主按钮恒在、本来就是可聚焦控件，获焦后 :focus-within 同样让 ⋯ 可见。
+   */
+  const taskMainRef = useRef<HTMLButtonElement>(null)
   /** 单击开 tab 的延迟判别计时器（评审 F1）：双击时取消，卸载时清理 */
   const clickTimerRef = useRef<number | null>(null)
   useEffect(() => {
@@ -616,7 +699,6 @@ function TaskRow({ task }: { task: TaskRecord }) {
     }
   }, [])
   const menuKey = `task:${task.id}`
-  const menuOpen = openKey === menuKey
 
   const commitRename = () => {
     const name = draft.trim()
@@ -624,38 +706,92 @@ function TaskRow({ task }: { task: TaskRecord }) {
     setRenaming(false)
   }
 
-  const menuItems: MenuItemDef[] = [
-    // v0.5①：移除「打开」——与单击任务行完全重复（v0.4.1 后单击即开+自动恢复）
+  const closeMenu = () => {
+    onMenuKeyChange(null)
+    setCtxAnchor(null)
+  }
+
+  const stopOrResume: MenuItemDef =
     // v2.2.2（用户 2026-11-17 指令）：显式停止一律 quiet——停止是用户在场的动作，不推手机
     task.status === 'running'
       ? { label: t('tree.stop'), onClick: () => void stopTaskFlow(task.id, { quiet: true }) }
-      : { label: t('tree.resume'), onClick: () => void resumeTaskFlow(task.id) },
+      : { label: t('tree.resume'), onClick: () => void resumeTaskFlow(task.id) }
+  /**
+   * 单任务"跳过权限确认"开关（v0.3.1）：开关项（4.26——checked 让读屏播报得出开 / 关）；
+   * 仅元数据，下次 spawn（恢复）生效。关 → 开 是安全姿态变更，先二次确认（4.24）；开 → 关 不确认。
+   */
+  const skipPerms: MenuItemDef = {
+    label: t(task.skipPermissions ? 'tree.skipPermsOn' : 'tree.skipPermsOff'),
+    checked: task.skipPermissions === true,
+    onClick: () => {
+      if (task.skipPermissions === true) void setTaskSkipPermissionsFlow(task.id, false)
+      else setConfirmSkip(true)
+    }
+  }
+  const copySession: MenuItemDef = {
+    label: t('tree.copySessionId'),
+    onClick: () => {
+      // v2.2.6：统一走 main 进程 clipboard IPC 桥（navigator.clipboard 受
+      // 权限/手势/焦点约束会静默失败——同类隐患一次清完）
+      void window.cwb.clipboardWriteText(task.sessionId).catch(() => {})
+    }
+  }
+  /** 危险项恒在分隔线下方（4.22）：紧贴光标 / ⋯ 的位置不给它 */
+  const tail: MenuItemDef[] = [
+    copySession,
+    '-',
+    { label: t('tree.delete'), danger: true, onClick: () => setDeleting(true) }
+  ]
+
+  // v0.5①：⋯ 菜单不设「打开」——与单击任务行完全重复（v0.4.1 后单击即开+自动恢复）
+  const menuItems: MenuItemDef[] = [
+    stopOrResume,
+    // v1.4 任务级 provider/model：弹小编辑框；仅元数据，下次 spawn（恢复）生效
     { label: t('tree.rename'), onClick: () => setRenaming(true) },
+    { label: t('tree.setProvider'), onClick: () => setProviderOpen(true) },
+    skipPerms,
+    ...tail
+  ]
+
+  /**
+   * 右键菜单 = ⋯ 的同一份构造 + 两项（4.20「同源」，效果图第 4 页的分组）：
+   * - 首项「打开 / 切换到此任务」——键盘用户没有「先单击打开」这一步，要有显式入口；
+   * - 远程项目（带 connectionId）的任务：分隔线下加「在 SSH 终端中打开（任务目录）」，
+   *   走既有的定向开台（openSshConsole 带 dir）。本机任务这一组连同分隔线一起不出现。
+   */
+  const ctxItems: MenuItemDef[] = [
     {
-      // v1.4 任务级 provider/model：弹小编辑框；仅元数据，下次 spawn（恢复）生效
-      label: t('tree.setProvider'),
-      onClick: () => setProviderOpen(true)
-    },
-    {
-      // 单任务"跳过权限确认"切换（v0.3.1）：显示当前状态；仅元数据，下次 spawn（恢复）生效
-      label: t(task.skipPermissions ? 'tree.skipPermsOn' : 'tree.skipPermsOff'),
-      onClick: () => void setTaskSkipPermissionsFlow(task.id, task.skipPermissions !== true)
-    },
-    {
-      label: t('tree.copySessionId'),
+      label: t('menu.open'),
       onClick: () => {
-        // v2.2.6：统一走 main 进程 clipboard IPC 桥（navigator.clipboard 受
-        // 权限/手势/焦点约束会静默失败——同类隐患一次清完）
-        void window.cwb.clipboardWriteText(task.sessionId).catch(() => {})
+        // 点击时读 store（不为此多订一份 openTaskIds）：未开 tab → 与单击行主区同一动作；已开 → 只切过去
+        const s = useAppStore.getState()
+        if (s.openTaskIds.includes(task.id)) s.setActive(task.id)
+        else s.openTaskAutoResume(task.id)
       }
     },
-    { label: t('tree.delete'), danger: true, onClick: () => setDeleting(true) }
+    stopOrResume,
+    { label: t('tree.rename'), onClick: () => setRenaming(true) },
+    { label: t('tree.setProvider'), onClick: () => setProviderOpen(true) },
+    skipPerms,
+    ...(connectionId !== undefined
+      ? ([
+          '-',
+          { label: t('menu.openInSsh'), onClick: () => void useAppStore.getState().openSshConsole(connectionId, task.cwd) }
+        ] as MenuItemDef[])
+      : []),
+    ...tail
   ]
 
   return (
     <li
       className={task.id === activeTaskId ? 'task-row active' : 'task-row'}
       data-task-id={task.id}
+      onContextMenu={(e) => {
+        if (isTextEntry(e.target)) return // 4.23：输入框里的右键留给系统文本菜单
+        e.preventDefault()
+        setCtxAnchor({ x: e.clientX, y: e.clientY })
+        onMenuKeyChange(menuKey)
+      }}
     >
       <TaskStatusDot task={task} />
       {renaming ? (
@@ -676,6 +812,7 @@ function TaskRow({ task }: { task: TaskRecord }) {
               评审 F1：单击延迟 250ms 判别双击——双击重命名不再先触发两次 openTask
               把终端 tab 抢先打开并置为 active */}
           <button
+            ref={taskMainRef}
             type="button"
             className="task-main"
             onClick={() => {
@@ -720,12 +857,32 @@ function TaskRow({ task }: { task: TaskRecord }) {
             ref={menuBtnRef}
             ariaLabel={t('tree.taskActions')}
             open={menuOpen}
-            onToggle={() => setOpenKey(menuOpen ? null : menuKey)}
+            onToggle={() => {
+              if (menuOpen) closeMenu()
+              else {
+                setCtxAnchor(null) // 由按钮定位：清掉上一次右键留下的锚点
+                onMenuKeyChange(menuKey)
+              }
+            }}
           />
         </>
       )}
       {menuOpen && (
-        <SidebarMenu triggerRef={menuBtnRef} items={menuItems} onClose={() => setOpenKey(null)} />
+        <SidebarMenu
+          triggerRef={ctxAnchor !== null ? nullBtnRef : menuBtnRef}
+          anchor={ctxAnchor ?? undefined}
+          items={ctxAnchor !== null ? ctxItems : menuItems}
+          onClose={closeMenu}
+        />
+      )}
+      {confirmSkip && (
+        <ConfirmDialog
+          title={t('menu.skipConfirmTitle')}
+          body={t('menu.skipConfirmBody')}
+          returnFocusTo={taskMainRef}
+          onClose={() => setConfirmSkip(false)}
+          onConfirm={() => void setTaskSkipPermissionsFlow(task.id, true)}
+        />
       )}
       {providerOpen && <TaskProviderDialog task={task} onClose={() => setProviderOpen(false)} />}
       {deleting && (
@@ -741,7 +898,7 @@ function TaskRow({ task }: { task: TaskRecord }) {
       )}
     </li>
   )
-}
+})
 
 /** 删除确认弹窗（独立组件：仅 deleting 时挂载——Escape 监听随挂载增减，A1） */
 /**
