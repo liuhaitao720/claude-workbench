@@ -105,11 +105,15 @@ export async function bootServer(): Promise<ServerProc> {
     port,
     workDir,
     stop: async () => {
-      const { rmSync } = await import('node:fs')
-      const { once } = await import('node:events')
       if (proc.exitCode === null) {
         proc.kill('SIGTERM')
-        await Promise.race([once(proc, 'exit'), sleep(3000)])
+        // v2.3.0 前置清障（T-1）：原 `const { once } = await import('node:events')` 在
+        // @types/node 的 `node:events` 命名空间类型上无 `once`（TS2339，typecheck 基线红）；
+        // 改用 ChildProcess.once 手写 Promise（rmSync 顶部已静态导入，不再动态 import）
+        await Promise.race([
+          new Promise<void>((resolveExit) => proc.once('exit', () => resolveExit())),
+          sleep(3000)
+        ])
         if (proc.exitCode === null) proc.kill('SIGKILL')
       }
       try {

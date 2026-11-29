@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ConnectionManager, SftpSession } from '../ssh/connection-manager'
 import { FileTransferManager, walkLocal } from '../file-transfer'
@@ -368,9 +368,12 @@ async function waitStatus(mgr: FileTransferManager, id: string, sts: string[], m
   throw new Error(`waitStatus timeout: ${id}`)
 }
 
+/**
+ * v2.3.0 前置清障（T-2）：原实现按 `/` 切分路径，在 Windows 上把反斜杠临时目录算成 `/`，
+ * afterEach 随即对当前盘符根目录执行 `rmSync('/', { recursive: true, force: true })`
+ * （基线仅因系统拒绝 EPERM 未删成）。改用 node:path 的 dirname——跨平台取到真实临时目录。
+ */
 function dirnameOf(p: string): string {
-  const parts = p.split('/')
-  parts.pop()
-  return parts.join('/') || '/'
+  return dirname(p)
 }
 
