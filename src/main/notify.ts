@@ -26,11 +26,18 @@ export const PUSH_DEBOUNCE_MS = 5 * 60 * 1000
 /** webhook POST 超时 */
 export const FETCH_TIMEOUT_MS = 3_000
 
-/** v2.2.0 事件开关缺省（全开：配置了 webhook 的用户默认收到完成推送——1.13=A） */
+/**
+ * 事件开关缺省（v2.3.0 变更——确认单 §11「webhook 推送事件缺省」）：awaiting / exit 开，
+ * stop / stopFailure 关。依据：用户 2026-11-29 指令「webhook通知仅仅在需要人工干预和开发
+ * 完成或停止的时候提示」，选项确认「只留 等待答复 + 进程退出」。v2.2.0 的缺省全开
+ * （1.13=A）自此作废；四开关保留可自行打开，已显式保存的布尔值不动——只有「没写 / 写了
+ * 非布尔」的键才落到这里。cwb-server 自带一份独立缺省（server/src/notify.ts），远程任务
+ * 的缺省随 server 发版生效，本常量只决定本机任务与设置页/写盘时的归一化口径。
+ */
 export const DEFAULT_EVENT_FLAGS: NotifyEventFlags = {
   awaiting: true,
-  stop: true,
-  stopFailure: true,
+  stop: false,
+  stopFailure: false,
   exit: true
 }
 
@@ -150,7 +157,8 @@ export function buildNotifyPayload(channel: NotifyConfig['channel'], text: strin
 }
 
 /**
- * notify.json `events` 段归一化（本地/远程共用；缺失/类型不符回落缺省全开）。
+ * notify.json `events` 段归一化（本地/远程共用；缺失/类型不符逐键回落 DEFAULT_EVENT_FLAGS
+ * ——v2.3.0 起 awaiting/exit 开、stop/stopFailure 关）。
  * 远程路径（remote-notify）与本地 NotifyService 同语义——两端口径唯一。
  */
 export function normalizeEventFlags(raw: unknown): NotifyEventFlags {
@@ -254,7 +262,7 @@ export class NotifyService {
     return { ...config }
   }
 
-  /** v2.2.0 事件开关（完成/停止/异常/退出推送；缺省全开） */
+  /** v2.2.0 事件开关（完成/停止/异常/退出推送；缺省见 DEFAULT_EVENT_FLAGS——v2.3.0 起非全开） */
   getEvents(): NotifyEventFlags {
     return normalizeEventFlags(this.loadRaw()['events'])
   }

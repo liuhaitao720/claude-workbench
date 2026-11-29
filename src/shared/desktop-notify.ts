@@ -3,8 +3,9 @@ import type { DesktopNotifyFlags } from './types'
 /**
  * v2.3.0 桌面提醒开关的单一事实源（确认单 1.17=A）。
  *
- * 与 webhook 推送的 `NotifyEventFlags`（缺省全开）相反：桌面提醒是「人在电脑前、
- * 但在看别的任务」时的补位通道——完成类每轮都弹很吵，默认关；待答复与异常结束默认开。
+ * 与 webhook 推送的 `NotifyEventFlags` 相互独立（推送缺省自 v2.3.0 起为 等待答复开、进程退出开、
+ * 每轮完成关、异常结束关）：桌面提醒是「人在电脑前、但在看别的任务」时的补位通道——
+ * 完成类每轮都弹很吵，默认关；待答复与异常结束默认开。
  * `types.ts` 保持纯类型模块，故本函数放在这里；main（settings-store）与 renderer 共用。
  */
 

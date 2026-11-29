@@ -20,6 +20,7 @@ import {
   normalizeEventFlags,
   validateWebhookUrl,
   DEFAULT_ANSWER_CONFIG,
+  DEFAULT_EVENT_FLAGS,
   PUSH_DEBOUNCE_MS,
   STOP_MERGE_MS,
   STOP_THROTTLE_MS
@@ -305,19 +306,22 @@ describe('v2.2.0 配置扩展（events/answer + read-modify-write）', () => {
     expect(disk['futureField']).toEqual({ keep: 1 })
   })
 
-  it('getEvents 缺省全开；setEvents 部分更新且保留未知字段', () => {
-    expect(svc.getEvents()).toEqual({ awaiting: true, stop: true, stopFailure: true, exit: true })
+  it('getEvents 新缺省（v2.3.0：awaiting/exit 开，stop/stopFailure 关）；setEvents 部分更新且保留未知字段', () => {
+    expect(DEFAULT_EVENT_FLAGS).toEqual({ awaiting: true, stop: false, stopFailure: false, exit: true })
+    expect(svc.getEvents()).toEqual({ awaiting: true, stop: false, stopFailure: false, exit: true })
     svc.setWebhook('https://example.com/h', true)
-    const next = svc.setEvents({ stop: false })
-    expect(next).toEqual({ awaiting: true, stop: false, stopFailure: true, exit: true })
+    const next = svc.setEvents({ stop: true }) // 新缺省 stop=关——补丁取 true 才测得出「只改被补丁的键」
+    expect(next).toEqual({ awaiting: true, stop: true, stopFailure: false, exit: true })
     const disk = onDisk()
     expect(disk['url']).toBe('https://example.com/h')
     expect(disk['events']).toEqual(next)
   })
 
-  it('setEvents 忽略非布尔值（防注入）', () => {
+  it('setEvents 忽略非布尔值（防注入；已显式保存的布尔不被非布尔补丁抹掉）', () => {
+    svc.setEvents({ stop: true }) // 新缺省 stop=关——先显式打开，才测得出「忽略」而非「回落缺省」
     const next = svc.setEvents({ stop: 'no' as unknown as boolean })
     expect(next.stop).toBe(true)
+    expect(next).toEqual({ awaiting: true, stop: true, stopFailure: false, exit: true })
   })
 
   it('getAnswer 缺省关；setAnswer 合并更新；越界抛错且不落盘', () => {
@@ -398,6 +402,7 @@ describe('v2.2.0 T2 完成/停止/异常推送（hook + 终态）', () => {
     vi.useFakeTimers()
     const svc = newSvc()
     svc.setWebhook(WEBHOOK, true)
+    svc.setEvents({ stop: true }) // v2.3.0 缺省 stop=关：本用例验证合并窗，显式打开
     expect(svc.onHookEvent('t-1', 'Stop', JSON.stringify({ last_assistant_message: '改了 3 个文件\n见上' }))).toBe(
       'pushed'
     )
@@ -414,6 +419,7 @@ describe('v2.2.0 T2 完成/停止/异常推送（hook + 终态）', () => {
   it('Stop→exit 10s 内合并为一条「本轮完成并退出」（含摘要，不重复推）', () => {
     const svc = newSvc()
     svc.setWebhook(WEBHOOK, true)
+    svc.setEvents({ stop: true }) // v2.3.0 缺省 stop=关：显式打开
     svc.onHookEvent('t-1', 'Stop', JSON.stringify({ last_assistant_message: '已完成' }))
     expect(svc.onTaskExit('t-1', 0, false)).toBe('pushed')
     expect(callCount()).toBe(1)
@@ -437,6 +443,7 @@ describe('v2.2.0 T2 完成/停止/异常推送（hook + 终态）', () => {
     vi.useFakeTimers()
     const svc = newSvc()
     svc.setWebhook(WEBHOOK, true)
+    svc.setEvents({ stop: true }) // v2.3.0 缺省 stop=关：显式打开
     expect(svc.onHookEvent('t-1', 'Stop')).toBe('pushed')
     clockNow += 1_000
     expect(svc.onHookEvent('t-1', 'Stop')).toBe('skipped-debounced')
@@ -451,6 +458,7 @@ describe('v2.2.0 T2 完成/停止/异常推送（hook + 终态）', () => {
     vi.useFakeTimers()
     const svc = newSvc()
     svc.setWebhook(WEBHOOK, true)
+    svc.setEvents({ stop: true, stopFailure: true }) // v2.3.0 缺省均关：显式打开
     svc.onHookEvent('t-1', 'Stop', JSON.stringify({ last_assistant_message: '旧摘要' }))
     expect(svc.onHookEvent('t-1', 'StopFailure', JSON.stringify({ error: 'API 500 超限' }))).toBe('pushed')
     expect(callCount()).toBe(1)
@@ -497,7 +505,10 @@ describe('v2.2.0 T2 完成/停止/异常推送（hook + 终态）', () => {
     vi.useFakeTimers()
     const svc = newSvc()
     svc.setWebhook(WEBHOOK, true)
-    svc.onHookEvent('t-1', 'Stop', JSON.stringify({ last_assistant_message: '收尾' }))
+    svc.setEvents({ stop: true }) // v2.3.0 缺省 stop=关：不显式打开则 Stop 没排入合并窗，后半段断言恒真
+    expect(svc.onHookEvent('t-1', 'Stop', JSON.stringify({ last_assistant_message: '收尾' }))).toBe(
+      'pushed'
+    ) // 前提：确已排入合并窗
     svc.dispose()
     expect(callCount()).toBe(0) // 不补推
     vi.advanceTimersByTime(STOP_MERGE_MS)
@@ -531,15 +542,62 @@ describe('v2.2.0 T2 完成/停止/异常推送（hook + 终态）', () => {
     svc2.onTaskExit('t-1', 0, false)
     expect(textOf(1)).not.toContain('> 耗时')
   })
+
+  // ── v2.3.0 推送事件缺省变更（确认单 §11「webhook 推送事件缺省」：只留 等待答复 + 进程退出）──
+
+  it('v2.3.0 新缺省：Stop / StopFailure hook 不推送（skipped-flag；合并窗到期也不发请求）', () => {
+    vi.useFakeTimers()
+    const svc = newSvc()
+    svc.setWebhook(WEBHOOK, true)
+    expect(svc.getEvents()).toEqual({ awaiting: true, stop: false, stopFailure: false, exit: true })
+    expect(svc.onHookEvent('t-1', 'Stop', JSON.stringify({ last_assistant_message: '不应推送的摘要' }))).toBe(
+      'skipped-flag'
+    )
+    expect(svc.onHookEvent('t-1', 'StopFailure', JSON.stringify({ error: '不应推送的错误' }))).toBe(
+      'skipped-flag'
+    )
+    vi.advanceTimersByTime(STOP_MERGE_MS)
+    expect(callCount()).toBe(0)
+  })
+
+  it('v2.3.0 新缺省：awaiting 与进程退出照推送', () => {
+    vi.useFakeTimers()
+    const svc = newSvc()
+    svc.setWebhook(WEBHOOK, true)
+    svc.onActivityEvent({ taskId: 't-1', activity: 'awaiting' })
+    expect(svc.onTaskExit('t-1', 0, false)).toBe('pushed')
+    expect(callCount()).toBe(2)
+    expect(textOf(0)).toContain('等待你的答复')
+    expect(textOf(1)).toContain('已退出')
+  })
+
+  it('显式打开 stop / stopFailure 后照推送（四开关保留，可自行打开）', () => {
+    vi.useFakeTimers()
+    const svc = newSvc()
+    svc.setWebhook(WEBHOOK, true)
+    svc.setEvents({ stop: true, stopFailure: true })
+    expect(svc.onHookEvent('t-1', 'Stop', JSON.stringify({ last_assistant_message: '显式打开' }))).toBe('pushed')
+    clockNow += STOP_MERGE_MS
+    vi.advanceTimersByTime(STOP_MERGE_MS)
+    expect(callCount()).toBe(1)
+    expect(textOf(0)).toContain('本轮完成')
+    expect(textOf(0)).toContain('显式打开')
+    expect(svc.onHookEvent('t-1', 'StopFailure', JSON.stringify({ error: '已打开的错误推送' }))).toBe('pushed')
+    expect(callCount()).toBe(2)
+    expect(textOf(1)).toContain('本轮异常结束')
+    expect(textOf(1)).toContain('已打开的错误推送')
+  })
 })
 
 describe('v2.2.0 配置归一化/部分更新（本地与远程共用同一套语义）', () => {
-  it('normalizeEventFlags：非法形状全默认；逐键保留布尔、忽略非布尔', () => {
-    expect(normalizeEventFlags(null)).toEqual({ awaiting: true, stop: true, stopFailure: true, exit: true })
-    expect(normalizeEventFlags({ awaiting: false, stop: 'yes', exit: 0 })).toEqual({
+  it('normalizeEventFlags：非法形状回落新缺省（v2.3.0）；逐键保留布尔、非布尔逐键回缺省（非真值强转）', () => {
+    expect(normalizeEventFlags(null)).toEqual({ awaiting: true, stop: false, stopFailure: false, exit: true })
+    expect(normalizeEventFlags('garbage')).toEqual(DEFAULT_EVENT_FLAGS)
+    // stop:'yes'（真值）→ 缺省 false；exit:0（假值）→ 缺省 true：证明「回缺省」而非 Boolean() 强转
+    expect(normalizeEventFlags({ awaiting: false, stop: 'yes', stopFailure: null, exit: 0 })).toEqual({
       awaiting: false,
-      stop: true,
-      stopFailure: true,
+      stop: false,
+      stopFailure: false,
       exit: true
     })
   })
@@ -579,5 +637,54 @@ describe('v2.2.0 配置归一化/部分更新（本地与远程共用同一套�
     expect(() => mergeAnswerConfig(DEFAULT_ANSWER_CONFIG, { ttlSec: 30 })).toThrow(/ttlSec/)
     expect(() => mergeAnswerConfig(DEFAULT_ANSWER_CONFIG, { presenceMin: 0 })).toThrow(/presenceMin/)
     expect(() => mergeAnswerConfig(DEFAULT_ANSWER_CONFIG, { pagePort: 65_536 })).toThrow(/pagePort/)
+  })
+})
+
+describe('v2.3.0 推送事件缺省落盘语义（只有「没写 / 非布尔」才落新缺省）', () => {
+  let dir: string
+  let file: string
+  let svc: NotifyService
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cwb-notify-v230-'))
+    file = join(dir, 'notify.json')
+    svc = new NotifyService({ file, language: () => 'zh' })
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('notify.json 无 events 段 / events 非对象 → 新缺省', () => {
+    writeFileSync(file, JSON.stringify({ url: 'https://example.com/h', enabled: true, channel: 'generic' }))
+    expect(svc.getEvents()).toEqual({ awaiting: true, stop: false, stopFailure: false, exit: true })
+    writeFileSync(file, JSON.stringify({ events: 'garbage' }))
+    expect(svc.getEvents()).toEqual(DEFAULT_EVENT_FLAGS)
+  })
+
+  it('已显式保存的布尔值不被新缺省覆盖（全四键 / 只写部分键 / 显式关掉的）', () => {
+    // v2.2.x 设置页保存会落全部四键（当时缺省全开）——升级后原样生效
+    writeFileSync(file, JSON.stringify({ events: { awaiting: true, stop: true, stopFailure: true, exit: true } }))
+    expect(svc.getEvents()).toEqual({ awaiting: true, stop: true, stopFailure: true, exit: true })
+    // 只写了部分键：写了的保留，没写的落新缺省
+    writeFileSync(file, JSON.stringify({ events: { stop: true } }))
+    expect(svc.getEvents()).toEqual({ awaiting: true, stop: true, stopFailure: false, exit: true })
+    // 显式关掉的同样保留（缺省开的 awaiting/exit=false 不被覆盖）
+    writeFileSync(file, JSON.stringify({ events: { awaiting: false, exit: false } }))
+    expect(svc.getEvents()).toEqual({ awaiting: false, stop: false, stopFailure: false, exit: false })
+  })
+
+  it('events 段里的非布尔值逐键落新缺省；setEvents 读-改-写不动其余已存布尔', () => {
+    writeFileSync(
+      file,
+      JSON.stringify({ events: { awaiting: false, stop: 'yes', stopFailure: 1, exit: 'no' } })
+    )
+    expect(svc.getEvents()).toEqual({ awaiting: false, stop: false, stopFailure: false, exit: true })
+    expect(svc.setEvents({ stopFailure: true })).toEqual({
+      awaiting: false,
+      stop: false,
+      stopFailure: true,
+      exit: true
+    })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+      events: { awaiting: false, stop: false, stopFailure: true, exit: true }
+    })
   })
 })

@@ -151,9 +151,12 @@ export interface NotifyConfig {
 }
 
 /**
- * v2.2.0 推送事件开关（notify.json 的 `events` 段；缺省全开——1.13=A）。
+ * v2.2.0 推送事件开关（notify.json 的 `events` 段）。
  * awaiting=等待答复（权限确认/选择）；stop=每轮结束；stopFailure=异常结束；
  * exit=进程退出/显式停止。
+ * 缺省：v2.3.0 起为 等待答复开、进程退出开、每轮完成关、异常结束关（确认单 v1.4 §11
+ * 「实现期裁决登记」；v2.2.0 的「全开」自此作废）。单一事实源在 `src/main/notify.ts`
+ * 的 `DEFAULT_EVENT_FLAGS`；cwb-server 另有一份独立缺省，远程任务随 server 发版生效。
  */
 export interface NotifyEventFlags {
   awaiting: boolean
@@ -165,8 +168,9 @@ export interface NotifyEventFlags {
 /**
  * v2.3.0 桌面提醒开关（本机 settings.json 的 `desktopNotify` 段；确认单 1.17 / 1.19）。
  * 与上面的 `NotifyEventFlags`（webhook 推送）相互独立：推送「不在场才发」，桌面提醒
- * 「在场看别处也发」。缺省值与推送**相反**——待答复开、异常结束开、本轮完成关、
- * 进程自行退出关（单一事实源：`defaultDesktopNotifyFlags()`，src/shared/desktop-notify.ts）。
+ * 「在场看别处也发」。缺省值：待答复开、异常结束开、本轮完成关、进程自行退出关
+ * （单一事实源：`defaultDesktopNotifyFlags()`，src/shared/desktop-notify.ts）——
+ * 与推送缺省只差 异常结束 与 进程退出 两项。
  */
 export interface DesktopNotifyFlags {
   awaiting: boolean
