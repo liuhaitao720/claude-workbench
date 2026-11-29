@@ -224,6 +224,28 @@ describe('S4 RemotePtyManager 状态机（FakeTransport 帧级 mock）', () => {
     expect(mgr.pid('t-alive')).toBe(999) // list 对账补齐 pid
   })
 
+  it('v2.3.0 spawnClaudeWithOutcome 回传结果：task.list 未命中 → spawned（新起进程）；命中存活任务 → attached（接回旧进程，不 spawn）；契约面 spawnClaude 照旧完成', async () => {
+    const { mgr, transport } = makeManager()
+    expect(await mgr.spawnClaudeWithOutcome('t-new', ['--session-id', 't-new'], '/home/vm/proj')).toBe(
+      'spawned'
+    )
+    expect(transport.framesOf('task.spawn')).toHaveLength(1)
+
+    transport.listPayload = [{ taskId: 't-alive', pid: 999, attached: false }]
+    expect(await mgr.spawnClaudeWithOutcome('t-alive', ['--resume', 't-alive'], '/home/vm/proj')).toBe(
+      'attached'
+    )
+    expect(transport.framesOf('task.spawn')).toHaveLength(1) // 接回不重复 spawn
+    expect(
+      transport.framesOf('task.attach').map((f) => (f.type === 'task.attach' ? f.taskId : ''))
+    ).toEqual(['t-new', 't-alive'])
+    expect(mgr.pid('t-alive')).toBe(999)
+
+    // 契约面（PtyBackend.spawnClaude：Promise<void>）行为不变——同一 spawn-or-attach 路径
+    await expect(mgr.spawnClaude('t-plain', [], '/cwd')).resolves.toBeUndefined()
+    expect(mgr.isRunning('t-plain')).toBe(true)
+  })
+
   it('③ write/resize/kill 帧 + resize 尺寸记忆（currentSize 跟随）', async () => {
     const { mgr, transport } = makeManager()
     await mgr.spawnClaude('t1', [], '/cwd')

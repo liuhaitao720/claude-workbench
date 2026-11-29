@@ -2,8 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { startTaskActivityServer, type TaskActivityHandle } from '../task-activity'
-import type { TaskActivityEvent } from '../../shared/types'
+import {
+  startTaskActivityServer,
+  type TaskActivityHandle,
+  type TaskActivityOptions
+} from '../task-activity'
+import type { TaskActivityEvent, TaskAttentionEvent } from '../../shared/types'
 
 /**
  * S7 task-activity 单测：真 http server（127.0.0.1:0）+ 真 settings 文件落盘。
@@ -465,5 +469,395 @@ describe('v2.2.0 本地任务手机答复：hook 延迟响应（onPending）', (
     const res = await postHook('PermissionRequest', 't-l4', 1)
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('')
+  })
+})
+
+/** v2.3.0 用例：在夹具默认项上追加选项另起接收端（调用方负责 dispose） */
+async function startWith(extra: Partial<TaskActivityOptions>): Promise<TaskActivityHandle> {
+  const h = startTaskActivityServer({
+    settingsDir,
+    onActivity: (e) => events.push(e),
+    onHookEvent: (taskId, event) => hookEvents.push([taskId, event]),
+    now: () => clockNow,
+    ...extra
+  })
+  await h.ready()
+  return h
+}
+
+/** 对指定接收端 POST hook（postHook 的多实例变体） */
+async function postTo(
+  h: TaskActivityHandle,
+  event: string,
+  taskId: string,
+  epoch: number,
+  body = '{}'
+): Promise<Response> {
+  return fetch(`http://127.0.0.1:${h.port}/hook/${event}?e=${epoch}&t=${encodeURIComponent(taskId)}`, {
+    method: 'POST',
+    body
+  })
+}
+
+describe('v2.3.0 世代认领（确认单 1.1：重启 / 重连后被认领的保活任务重新同步世代）', () => {
+  it('重启后（新实例、无状态）：未提供 canAdopt → hook 照旧丢弃；可认领 → 采纳 hook 的 epoch，此后同世代 hook 正常', async () => {
+    // 旧行为保持：无状态任务（且无认领口）的 hook 一律忽略——本地任务重启即归一 stopped，
+    // 旧 PTY 已死，不存在需要认领的 hook
+    expect((await postHook('PermissionRequest', 'remote-1', 7)).status).toBe(200)
+    expect(handle.current('remote-1')).toBeUndefined()
+    expect(events).toEqual([])
+
+    const h = await startWith({ canAdopt: (taskId) => taskId === 'remote-1' })
+    try {
+      await postTo(h, 'PermissionRequest', 'remote-1', 7)
+      expect(h.current('remote-1')).toBe('awaiting')
+      expect(events).toEqual([{ taskId: 'remote-1', activity: 'awaiting' }])
+      // 认领后同世代 hook 正常采纳（活动态照常外送）
+      await postTo(h, 'Stop', 'remote-1', 7)
+      expect(h.current('remote-1')).toBe('idle')
+      expect(hookEvents).toEqual([
+        ['remote-1', 'PermissionRequest'],
+        ['remote-1', 'Stop']
+      ])
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('负向：不可认领（canAdopt=false）仍丢弃——不建状态、不外送；canAdopt 收到的是 hook 的 taskId', async () => {
+    const asked: string[] = []
+    const h = await startWith({
+      canAdopt: (taskId) => {
+        asked.push(taskId)
+        return false
+      }
+    })
+    try {
+      await postTo(h, 'PermissionRequest', 'remote-2', 7)
+      expect(h.current('remote-2')).toBeUndefined()
+      expect(events).toEqual([])
+      expect(hookEvents).toEqual([])
+      expect(asked).toEqual(['remote-2'])
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('负向：采纳后异代 hook 仍丢弃（世代校验对已认领任务照常生效）', async () => {
+    const h = await startWith({ canAdopt: () => true })
+    try {
+      await postTo(h, 'PermissionRequest', 'remote-3', 7)
+      expect(h.current('remote-3')).toBe('awaiting')
+
+      // 迟到 / 旧世代（更早一代与更晚一代都不认）：不改裁决、不外送
+      await postTo(h, 'UserPromptSubmit', 'remote-3', 8)
+      await postTo(h, 'UserPromptSubmit', 'remote-3', 6)
+      expect(h.current('remote-3')).toBe('awaiting')
+      expect(events).toEqual([{ taskId: 'remote-3', activity: 'awaiting' }])
+      expect(hookEvents).toEqual([['remote-3', 'PermissionRequest']])
+
+      // 当前（被采纳的）世代照常
+      await postTo(h, 'Stop', 'remote-3', 7)
+      expect(h.current('remote-3')).toBe('idle')
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('状态已存在但 epoch 仍为 0（buildSettings 先于 noteSpawn）：可认领时采纳，且后续 settings 捕获被采纳的世代；不可认领维持原判定', async () => {
+    // 全局夹具（无 canAdopt）：epoch 0 的状态只接受 e=0，其余照旧丢弃
+    await handle.buildSettings('t-zero')
+    await postHook('UserPromptSubmit', 't-zero', 3)
+    expect(handle.current('t-zero')).toBe('idle')
+    expect(events).toEqual([])
+
+    const h = await startWith({ canAdopt: () => true })
+    try {
+      await h.buildSettings('t-zero')
+      await postTo(h, 'UserPromptSubmit', 't-zero', 3)
+      expect(h.current('t-zero')).toBe('busy')
+      // 重新同步后 settings 重写捕获被采纳的世代（之后的 resume 自此递增）
+      const path = await h.buildSettings('t-zero')
+      expect(settingsUrl('Stop', path)).toContain('e=3')
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('负向：非整数 / 空 / 0 的 epoch 不触发认领（即便 canAdopt 为真）', async () => {
+    const h = await startWith({ canAdopt: () => true })
+    try {
+      for (const query of ['e=abc', 'e=1.5', 'e=']) {
+        const res = await fetch(`http://127.0.0.1:${h.port}/hook/PermissionRequest?${query}&t=remote-4`, {
+          method: 'POST',
+          body: '{}'
+        })
+        expect(res.status).toBe(200)
+      }
+      expect(h.current('remote-4')).toBeUndefined()
+      expect(events).toEqual([])
+      // 合法正整数世代仍可认领
+      await postTo(h, 'PermissionRequest', 'remote-4', 4)
+      expect(h.current('remote-4')).toBe('awaiting')
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('v2.3.0 markGenerationPending（恢复后再挂）：noteSpawn 后复位世代 → 旧进程世代的 hook 经既有 canAdopt 被采纳（活动态变红）；canAdopt=false 仍丢弃；采纳后异代照旧丢弃', async () => {
+    const h = await startWith({ canAdopt: (taskId) => taskId === 't-reattach' })
+    try {
+      h.noteSpawn('t-reattach') // resume 入口的 noteSpawn：世代自增到 1
+      h.markGenerationPending('t-reattach') // 回传 attached：世代复位待认领
+      const before = events.length
+      // 旧进程沿用启动时 settings 里的世代（7）——与本次 noteSpawn 自增出的 1 无关
+      await postTo(h, 'PermissionRequest', 't-reattach', 7)
+      expect(h.current('t-reattach')).toBe('awaiting')
+      expect(events.slice(before)).toEqual([{ taskId: 't-reattach', activity: 'awaiting' }])
+      expect(hookEvents).toEqual([['t-reattach', 'PermissionRequest']])
+      // 采纳后异代（含本次 resume 自增出的世代）照旧丢弃——世代校验不受影响
+      await postTo(h, 'Stop', 't-reattach', 1)
+      await postTo(h, 'Stop', 't-reattach', 8)
+      expect(h.current('t-reattach')).toBe('awaiting')
+      expect(events.slice(before)).toHaveLength(1)
+      expect(hookEvents).toHaveLength(1)
+      // 之后的 settings 重写捕获被采纳的世代（下次 resume 自此递增）
+      expect(settingsUrl('Stop', await h.buildSettings('t-reattach'))).toContain('e=7')
+
+      // 认领口不放行（组合根判定任务不在跑）→ 复位也不采纳：活动态不变、不外送
+      h.noteSpawn('t-dead')
+      h.markGenerationPending('t-dead')
+      await postTo(h, 'PermissionRequest', 't-dead', 7)
+      expect(h.current('t-dead')).toBe('idle')
+      expect(hookEvents).toHaveLength(1)
+
+      // 状态缺失（未知任务）：无事可做，不建状态
+      h.markGenerationPending('ghost')
+      expect(h.current('ghost')).toBeUndefined()
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('v2.3.0 markGenerationPending 清掉本段 awaiting 计数：此后被采纳的待答复另起一段（seq 从 1 起、firstAt 为新时刻、episodeQuestions 重新累计）；不改活动态', async () => {
+    const attention: TaskAttentionEvent[] = []
+    const h = await startWith({ canAdopt: () => true, onAttention: (e) => attention.push(e) })
+    try {
+      h.noteSpawn('t1')
+      await postTo(h, 'PermissionRequest', 't1', 1) // 本段已有 seq=1；活动态进 awaiting（粘滞）
+      expect(attention.at(-1)?.seq).toBe(1)
+
+      h.markGenerationPending('t1') // 活动态仍停在 awaiting——只清本段计数
+      advance(2_000)
+      const tNext = clockNow
+      await postTo(h, 'Elicitation', 't1', 7) // 复位后被采纳的第一条待答复
+      expect(attention.at(-1)).toEqual({
+        taskId: 't1',
+        kind: 'form',
+        at: tNext,
+        firstAt: tNext,
+        seq: 1,
+        questions: 1,
+        episodeQuestions: 1
+      })
+      expect(h.current('t1')).toBe('awaiting') // 活动态未被复位入口改动
+    } finally {
+      h.dispose()
+    }
+  })
+})
+
+describe('v2.3.0 hook 级注意力事件（确认单 1.2 / 1.5 / 1.6 / 1.18）', () => {
+  /** 带注意力捕获的接收端 */
+  async function startAttention(): Promise<{ h: TaskActivityHandle; attention: TaskAttentionEvent[] }> {
+    const attention: TaskAttentionEvent[] = []
+    const h = await startWith({ onAttention: (e) => attention.push(e) })
+    return { h, attention }
+  }
+
+  it('事件 → 种类：PermissionRequest=permission；PreToolUse 按 tool_name 分 plan / question（回放空体=question）；Elicitation=form；Stop / StopFailure；UserPromptSubmit / SubagentStop 不发', async () => {
+    const { h, attention } = await startAttention()
+    try {
+      h.noteSpawn('t1')
+      expect(attention).toEqual([]) // noteSpawn 的活动态广播不是注意力事件
+
+      await postTo(h, 'PermissionRequest', 't1', 1, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }))
+      await postTo(h, 'PreToolUse', 't1', 1, JSON.stringify({ tool_name: 'ExitPlanMode', tool_input: { plan: 'x' } }))
+      await postTo(
+        h,
+        'PreToolUse',
+        't1',
+        1,
+        JSON.stringify({ tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'a' }, { question: 'b' }] } })
+      )
+      await postTo(h, 'PreToolUse', 't1', 1) // 远程任务的回放 body 是 {}（取不到 tool_name）
+      await postTo(h, 'Elicitation', 't1', 1)
+      await postTo(h, 'Stop', 't1', 1)
+      await postTo(h, 'StopFailure', 't1', 1)
+      await postTo(h, 'UserPromptSubmit', 't1', 1)
+      await postTo(h, 'SubagentStop', 't1', 1)
+      expect(attention.map((e) => e.kind)).toEqual(['permission', 'plan', 'question', 'question', 'form', 'stop', 'stopFailure'])
+      expect(attention.every((e) => e.taskId === 't1')).toBe(true)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('本段 awaiting：firstAt 取本段最早、seq 递增、questions 取 tool_input.questions 长度（取不到=1）、episodeQuestions 累计；同值活动态不重复广播', async () => {
+    const { h, attention } = await startAttention()
+    try {
+      const t0 = clockNow
+      h.noteSpawn('t1')
+      await postTo(h, 'PermissionRequest', 't1', 1)
+      advance(1_000)
+      await postTo(
+        h,
+        'PreToolUse',
+        't1',
+        1,
+        JSON.stringify({
+          tool_name: 'AskUserQuestion',
+          tool_input: { questions: [{ question: 'a' }, { question: 'b' }, { question: 'c' }] }
+        })
+      )
+      expect(attention).toEqual([
+        { taskId: 't1', kind: 'permission', at: t0, firstAt: t0, seq: 1, questions: 1, episodeQuestions: 1 },
+        { taskId: 't1', kind: 'question', at: t0 + 1_000, firstAt: t0, seq: 2, questions: 3, episodeQuestions: 4 }
+      ])
+      // 粘滞期内第二个待答复：活动态不重复广播（既有去抖保持），注意力事件照发
+      expect(events.filter((e) => e.activity === 'awaiting')).toHaveLength(1)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('离开 awaiting 归零（字节解粘）：下一段 firstAt 是新时刻、seq 从 1 起、episodeQuestions 重新累计', async () => {
+    const { h, attention } = await startAttention()
+    try {
+      h.noteSpawn('t1')
+      await postTo(h, 'PermissionRequest', 't1', 1)
+      await postTo(h, 'Elicitation', 't1', 1)
+      expect(attention.at(-1)?.seq).toBe(2)
+
+      advance(6_000)
+      h.noteBytes('t1') // 宽限后新字节 → 解粘转 busy（活动态真正离开 awaiting）
+      expect(h.current('t1')).toBe('busy')
+
+      advance(2_000)
+      const t1 = clockNow
+      await postTo(h, 'PermissionRequest', 't1', 1)
+      expect(attention).toHaveLength(3)
+      expect(attention.at(-1)).toEqual({
+        taskId: 't1',
+        kind: 'permission',
+        at: t1,
+        firstAt: t1,
+        seq: 1,
+        questions: 1,
+        episodeQuestions: 1
+      })
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('stop / stopFailure：firstAt=at、seq=1、questions=0、episodeQuestions=0；不写入本段状态（下一段 awaiting 不继承它的 firstAt）', async () => {
+    const { h, attention } = await startAttention()
+    try {
+      h.noteSpawn('t1')
+      const tStop = clockNow
+      await postTo(h, 'Stop', 't1', 1)
+      expect(attention).toEqual([
+        { taskId: 't1', kind: 'stop', at: tStop, firstAt: tStop, seq: 1, questions: 0, episodeQuestions: 0 }
+      ])
+
+      advance(5_000)
+      const tFail = clockNow
+      await postTo(h, 'StopFailure', 't1', 1)
+      expect(attention.at(-1)).toEqual({
+        taskId: 't1',
+        kind: 'stopFailure',
+        at: tFail,
+        firstAt: tFail,
+        seq: 1,
+        questions: 0,
+        episodeQuestions: 0
+      })
+
+      advance(5_000)
+      const tAwait = clockNow
+      await postTo(h, 'PermissionRequest', 't1', 1)
+      expect(attention.at(-1)).toEqual({
+        taskId: 't1',
+        kind: 'permission',
+        at: tAwait,
+        firstAt: tAwait,
+        seq: 1,
+        questions: 1,
+        episodeQuestions: 1
+      })
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('noteSpawn（resume 新进程）重置本段：新世代的第一条待答复 seq 从 1 起、firstAt 为新时刻', async () => {
+    const { h, attention } = await startAttention()
+    try {
+      h.noteSpawn('t1')
+      await postTo(h, 'PermissionRequest', 't1', 1)
+      expect(attention.at(-1)?.seq).toBe(1)
+
+      advance(3_000)
+      h.noteSpawn('t1') // resume：epoch 2 + 本地合成 idle（离开 awaiting）
+      advance(2_000)
+      const tResume = clockNow
+      await postTo(h, 'Elicitation', 't1', 2)
+      expect(attention).toHaveLength(2)
+      expect(attention.at(-1)).toEqual({
+        taskId: 't1',
+        kind: 'form',
+        at: tResume,
+        firstAt: tResume,
+        seq: 1,
+        questions: 1,
+        episodeQuestions: 1
+      })
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('被丢弃的 hook 不发注意力事件（旧 epoch / 未知任务）；forget 后随状态一并失效', async () => {
+    const { h, attention } = await startAttention()
+    try {
+      h.noteSpawn('t1') // epoch 1
+      await postTo(h, 'PermissionRequest', 't1', 99) // 旧 epoch
+      await postTo(h, 'Stop', 'ghost', 1) // 未知任务
+      expect(attention).toEqual([])
+
+      await postTo(h, 'PermissionRequest', 't1', 1)
+      expect(attention).toHaveLength(1)
+      h.forget('t1')
+      await postTo(h, 'Stop', 't1', 1)
+      expect(attention).toHaveLength(1)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('注意力事件在该 hook 更新活动态之后发出（下游先收活动态广播，再收注意力事件）', async () => {
+    const log: string[] = []
+    const h = await startWith({
+      onActivity: (e) => log.push(`activity:${e.taskId}:${e.activity}`),
+      onAttention: (e) => log.push(`attention:${e.taskId}:${e.kind}`)
+    })
+    try {
+      h.noteSpawn('t1')
+      await postTo(h, 'PermissionRequest', 't1', 1)
+      expect(log).toEqual(['activity:t1:idle', 'activity:t1:awaiting', 'attention:t1:permission'])
+    } finally {
+      h.dispose()
+    }
   })
 })

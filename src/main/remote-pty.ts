@@ -99,6 +99,15 @@ export interface RemoteAnswerCallbacks {
   onState?: (state: AnswerStateView) => void
 }
 
+/**
+ * v2.3.0 远程 spawn 结果（世代认领补全的数据源，见 spawnClaudeWithOutcome）：
+ * - `spawned`：server 侧无同 taskId 存活任务，本次新起进程——argv / settings 生效，世代
+ *   即调用方先 noteSpawn 定下的那一代；
+ * - `attached`：server 侧仍有存活任务（5.9=b 保活），本次只是接回旧进程——它沿用启动时
+ *   settings 里的世代，调用方须把该任务的世代复位待认领，否则其 hook 一直被丢弃。
+ */
+export type RemoteSpawnOutcome = 'attached' | 'spawned'
+
 export interface RemotePtyManagerOptions {
   connectionId: string
   connection: ConnectionManager
@@ -183,7 +192,23 @@ export class RemotePtyManager implements PtyBackend {
     name?: string,
     projectName?: string
   ): Promise<void> {
-    await this.spawnOrAttach(taskId, [this.claudeBin, ...claudeArgs], cwd, name, projectName)
+    await this.spawnClaudeWithOutcome(taskId, claudeArgs, cwd, name, projectName)
+  }
+
+  /**
+   * v2.3.0 同 spawnClaude（参数一致、同一 spawn-or-attach 路径），但回传本次是 `attached`
+   * （接回 server 上存活的旧进程）还是 `spawned`（新起进程），见 RemoteSpawnOutcome。
+   * 契约 PtyBackend.spawnClaude 固定为 Promise<void>（实现类须类型兼容），结果另立此入口；
+   * 消费方：ipc resumeTask——attached 时把该任务的世代复位待认领。
+   */
+  async spawnClaudeWithOutcome(
+    taskId: string,
+    claudeArgs: string[],
+    cwd: string,
+    name?: string,
+    projectName?: string
+  ): Promise<RemoteSpawnOutcome> {
+    return this.spawnOrAttach(taskId, [this.claudeBin, ...claudeArgs], cwd, name, projectName)
   }
 
   /** 通用 spawn（argv[0]=可执行文件）；异步失败经 onServerLog 降级（接口为 void） */
@@ -396,8 +421,8 @@ export class RemotePtyManager implements PtyBackend {
 
   /**
    * spawn-or-attach：task.list 对账——server 侧已有同 taskId 存活任务（5.9=b 保活
-   * 后的 resume/客户端重启恢复）→ task.attach 恢复现场；否则 task.spawn（背靠背
-   * task.attach 建立 sink）+ 回执缓存 pid。
+   * 后的 resume/客户端重启恢复）→ task.attach 恢复现场（回传 attached）；否则 task.spawn
+   * （背靠背 task.attach 建立 sink）+ 回执缓存 pid（回传 spawned）。
    */
   private async spawnOrAttach(
     taskId: string,
@@ -405,7 +430,7 @@ export class RemotePtyManager implements PtyBackend {
     cwd: string,
     name?: string,
     projectName?: string
-  ): Promise<void> {
+  ): Promise<RemoteSpawnOutcome> {
     if (this.tasks.has(taskId)) throw new Error(`PTY already running for task ${taskId}`)
     if (this.spawning.has(taskId)) throw new Error(`PTY spawn in progress for task ${taskId}`)
     this.spawning.add(taskId)
@@ -432,7 +457,7 @@ export class RemotePtyManager implements PtyBackend {
           rows: size.rows,
           attached: true
         })
-        return
+        return 'attached'
       }
       const settingsPath = extractSettingsPath(argv)
       const payload = await t.request<{ taskId?: unknown; pid?: unknown }>({
@@ -459,6 +484,7 @@ export class RemotePtyManager implements PtyBackend {
         rows: size.rows,
         attached: true
       })
+      return 'spawned'
     } finally {
       this.spawning.delete(taskId)
     }

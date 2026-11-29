@@ -24,6 +24,7 @@ import type {
   StopTaskOptions,
   SkillInfo,
   TaskActivityEvent,
+  TaskAttentionEvent,
   TaskRecord
 } from '../shared/types'
 import { diffDetailOf, getDiffFile, getDiffList, localGitRunner, remoteGitRunner, type GitRunner } from './git-diff'
@@ -381,6 +382,12 @@ export interface AppContext {
    * 由 answerBridge 的 pending / resolved 回调维护，不改手机应答行为。
    */
   readonly heldTaskIds: ReadonlySet<string>
+  /**
+   * v2.3.0 当前托盘待答复计数（running ∧ 活动态 awaiting ∧ 不在手机应答挂起中；确认单 1.32 / 1.33）。
+   * 与 `AppContextOptions.onAttentionChange` 同一真值源——托盘异步建成后用它取种子，
+   * 不依赖是否赶上了启动期的变化回调。S2 产生 / S3b 消费。
+   */
+  attentionAwaitingCount(): number
 }
 
 export interface AppContextOptions {
@@ -531,6 +538,15 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     broadcastTaskUpdate(updated)
     // v2.2.0 A 链：终态推送（stopped=显式停止；exited=进程退出，exitCode 透传）
     if (!quiet && !quitting) routeNotifyExit(taskId, status, status === 'stopped' ? 0 : (exitCode ?? -1))
+    // v2.3.0（确认单 1.18）：进程自行退出 → 注意力事件 exit。与终态推送同门：显式停止
+    //（status='stopped'）不发、quiet 停止不发、应用退出杀树（quitting）不发
+    if (status === 'exited' && !quiet && !quitting) {
+      const at = Date.now()
+      emitAttention({ taskId, kind: 'exit', at, firstAt: at, seq: 1, questions: 0, episodeQuestions: 0 })
+    }
+    // v2.3.0：任务终结 → 通知器清理该任务的限频 / 合并状态；终态不再计入待答复
+    desktopNotify.forgetTask(taskId)
+    recountAwaiting()
     // v2.0.2 任务结束审查提示（AI 开发完成 → toast [审查]）；尽力而为失败静默
     maybeReviewHint(task)
   }
@@ -687,10 +703,16 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       // 它只承载 stopped/exited 终态；推送内部吞错不阻塞状态机）。
       // v1.7.0：routeNotifyActivity 按任务归属分流本地/远程（VM ~/.cwb/notify.json）配置
       routeNotifyActivity(e)
+      recountAwaiting() // v2.3.0 触发源②：活动态迁移（进入 / 离开 awaiting）
     },
+    // v2.3.0 世代认领（确认单 1.1）：记录为 running 的任务在活动态缺失 / 世代为 0 时采纳
+    // 到达 hook 的世代——重启后保活的远程任务重新同步（本地任务重启即归一 stopped，不认领）
+    canAdopt: (taskId) => tasks.get(taskId)?.status === 'running',
     // v2.2.0 B 链（本地任务手机答复）：可作答 hook 延迟响应——answer 桥完成全部
     // 门控（配置/不在场/可用连接）后才挂起；桥未就绪/不放行=立即 null 回落 TUI
     onPending: (req) => answerBridgeRef?.requestHold(req) ?? null,
+    // v2.3.0 触发源①：hook 级注意力事件（每个待答复 hook 一条；Stop / StopFailure 同出）
+    onAttention: (e) => emitAttention(e),
     // 2.0.2 任务排序根因修复：lastActiveAt 原先只在建/恢复/停止时写，长跑任务持续
     // 在用却不刷新 → 项目树「按最近活跃倒序」的键失真（新任务压过昨恢复但在用的
     // 老任务）。用户真实交互信号（提交提示/轮次完成等 hook）到达时节流 touch——
@@ -802,22 +824,89 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     return cid !== undefined && cid !== '' ? cid : undefined
   }
 
-  // v2.3.0 桌面提醒通知器：依赖经 AppContextOptions 注入；未注入 factory 即惰性不发
-  //（构造期零 Electron API——ipc.test 以最小 Electron 替身构造 ctx 也不受影响）
-  const desktopNotify = createDesktopNotifier(options.desktopNotify ?? {})
+  // v2.3.0 桌面提醒通知器：工厂与窗口探针经 AppContextOptions 注入（main.ts 提供）；未注入
+  // factory 即静默不发（构造期零 Electron API——ipc.test 以最小 Electron 替身构造 ctx 也不受影响）。
+  // 本作用域的依赖在此合并（装配点 A-2 / A-12）：开关与语言取 settings、任务名 / 项目名与 running
+  // 取 tasks / projects、挂起判定读 heldTaskIds、活动态读 activity。全是闭包、构造期不调
+  //（heldTaskIds 在下方才初始化——通知器构造期不触碰任何依赖，见 desktop-notify.ts）。
+  const desktopNotify = createDesktopNotifier({
+    ...options.desktopNotify,
+    storedFlags: () => appSettings.get().desktopNotify,
+    language: () => appSettings.get().language ?? 'zh',
+    taskMetaOf: (taskId) => {
+      const task = tasks.get(taskId)
+      if (task === undefined) return undefined
+      return { taskName: task.name, projectName: projects.get(task.projectId)?.name ?? '' }
+    },
+    isRunning: (taskId) => tasks.get(taskId)?.status === 'running',
+    isHeld: (taskId) => heldTaskIds.has(taskId),
+    isAwaiting: (taskId) => activity.current(taskId) === 'awaiting',
+    // 装配点 A-4（点击 → 先还原窗口再落点）与 1.31（发送失败 → 应用内提示）
+    onOpen: (taskId) => broadcastNotifyOpen(taskId),
+    onFailed: (e) => broadcastEvent(IpcChannels.NotifyFailed, e)
+  })
   /**
    * v2.3.0 手机应答挂起登记（连接 → 任务 → 计数）。每条 pending 恰对应一条 resolved；
    * 仅用于把挂起任务排除出托盘待答复数与桌面通知，不改手机应答行为。
+   * v2.3.0（S2b）计数分两栏：`local`=本地任务 hook 经 answerBridge.requestHold 挂起（任一
+   * 连接断开时 releaseAll 全量释放且不经 onResolved——登记须随之清）；`remote`=server 帧
+   * 送达的远程挂起（只随自己那条连接的断开清）。
    */
-  const heldByConnection = new Map<string, Map<string, number>>()
+  const heldByConnection = new Map<string, Map<string, { remote: number; local: number }>>()
   const heldTaskIds = new Set<string>()
+  /**
+   * 本地上行、尚未回调 onPending 的挂起 pendingId：经下方 sendFrame 选项捕获 answer.pending
+   * 帧（requestHold 对每个本地挂起恰上行一次，且先于其 onPending；远程挂起的 pendingId 由
+   * server 生成、不经此路上行）。bridge 的 onPending 据此判定 local——按身份识别。不能用
+   * 「本地挂起进行中」这类时序标记：requestHold 的 Promise 要到挂起落定才 resolve，标记
+   * 只能覆盖整个挂起生命周期，期间到达的远程挂起会被误标 local。
+   */
+  const localPendingIds = new Set<string>()
   const syncHeldTaskIds = (): void => {
     heldTaskIds.clear()
     for (const counts of heldByConnection.values()) {
       for (const taskId of counts.keys()) heldTaskIds.add(taskId)
     }
   }
-  const noteHeld = (connectionId: string | undefined, taskId: string, delta: 1 | -1): void => {
+  /**
+   * v2.3.0 托盘待答复计数（确认单 1.32 / 1.33）：running ∧ 活动态 awaiting ∧ 不在手机应答
+   * 挂起中（1.9 顺延第二步：挂起期间终端里没有可答的对话框，由横幅独占）——与 renderer
+   * 的待处理集同口径。仅在值变化时回调 onAttentionChange；初值 0（不回调）。触发源：
+   * ① 注意力事件 ② 活动态迁移 ③ 任务状态迁移（markStatus）④ 删任务 / 删项目
+   * ⑤ 挂起集合变化。函数声明（提升）：定义在前面的 markStatus 与 task-activity 的
+   * 选项都可引用；实际调用最早发生在构造返回之后（hook / 退出均为异步到达），无 TDZ。
+   */
+  let attentionAwaiting = 0
+  function recountAwaiting(): void {
+    let awaiting = 0
+    for (const t of tasks.list()) {
+      if (t.status !== 'running' || heldTaskIds.has(t.id)) continue
+      if (activity.current(t.id) === 'awaiting') awaiting += 1
+    }
+    if (awaiting === attentionAwaiting) return
+    attentionAwaiting = awaiting
+    options.onAttentionChange?.({ awaiting })
+  }
+  /**
+   * v2.3.0 注意力事件唯一出口（hook 级与 exit 两条产线共用）：广播 + 刷新计数 + 桌面提醒。
+   * 装配点 A-2：通知器只接在这里，不必分别追两条产线；通知器自身吞错，不影响前两步。
+   */
+  function emitAttention(e: TaskAttentionEvent): void {
+    broadcastEvent(IpcChannels.TaskAttention, e)
+    recountAwaiting()
+    desktopNotify.onAttention(e)
+  }
+  /**
+   * 挂起登记增减。+1 的 local 标见 localPendingIds。resolved 事件不带来源——同一任务的挂起
+   * 同源（本地任务全 local、远程任务全 remote），两栏不会同时非零；万一同时非零先减
+   * remote：宁可残余登记留在 local 栏（断连时多清）也不留在 remote 栏（残留）。
+   */
+  const noteHeld = (
+    connectionId: string | undefined,
+    taskId: string,
+    delta: 1 | -1,
+    local = false
+  ): void => {
     const cid = connectionId ?? ''
     let counts = heldByConnection.get(cid)
     if (counts === undefined) {
@@ -825,17 +914,34 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       counts = new Map()
       heldByConnection.set(cid, counts)
     }
-    const next = (counts.get(taskId) ?? 0) + delta
-    if (next <= 0) counts.delete(taskId)
-    else counts.set(taskId, next)
+    const entry = counts.get(taskId) ?? { remote: 0, local: 0 }
+    if (delta > 0) {
+      if (local) entry.local += 1
+      else entry.remote += 1
+    } else if (entry.remote > 0) {
+      entry.remote -= 1
+    } else {
+      entry.local -= 1
+    }
+    if (entry.remote <= 0 && entry.local <= 0) counts.delete(taskId)
+    else counts.set(taskId, entry)
     if (counts.size === 0) heldByConnection.delete(cid)
     syncHeldTaskIds()
+    recountAwaiting() // v2.3.0 触发源⑤：挂起集合变化
   }
   // v2.2.0 手机答复桥（本地任务 hook 挂起 + presence 播报 + 桌面中止）
   const answerBridge: AnswerBridge = new AnswerBridge({
     getConfig: () => notify.getAnswer(),
     answerConnection: () => remotePty.answerConnectionId(),
-    sendFrame: (cid, frame) => remotePty.sendFrame(cid, frame),
+    sendFrame: (cid, frame) => {
+      // v2.3.0（S2b）：本地上行 answer.pending——记下 pendingId，供 onPending 判定 local
+      const pendingId = frame.type === 'answer.pending' ? frame.pending.pendingId : undefined
+      if (pendingId !== undefined) localPendingIds.add(pendingId)
+      const sent = remotePty.sendFrame(cid, frame)
+      // 未送出：requestHold 立即回落、不会有 onPending——不留待认的 id
+      if (!sent && pendingId !== undefined) localPendingIds.delete(pendingId)
+      return sent
+    },
     broadcastPresence: (lastInputAt, focused) => remotePty.broadcastPresence(lastInputAt, focused),
     taskMetaOf: (taskId) => {
       const task = tasks.get(taskId)
@@ -853,7 +959,9 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       })
     },
     onPending: (info) => {
-      noteHeld(info.connectionId, info.pending.taskId, 1)
+      // v2.3.0（S2b）：pendingId 出自本地上行=本地挂起（local）；否则是 server 帧送达的远程挂起
+      const local = localPendingIds.delete(info.pending.pendingId)
+      noteHeld(info.connectionId, info.pending.taskId, 1, local)
       broadcast(IpcChannels.AnswerPending, info)
     },
     onResolved: (e) => {
@@ -871,7 +979,27 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
   // 连接断开：本地挂起全部空响应释放（避免桌面永久无框——claude 回落 TUI）
   if (options.connection !== undefined) {
     connection.onStateChange((e) => {
-      if (e.state !== 'connected') answerBridge.releaseAll()
+      if (e.state === 'connected') return
+      answerBridge.releaseAll()
+      // v2.3.0：releaseAll 只落定挂起的 Promise、不回调 onResolved——挂起登记会残留，任务被
+      // 永久排除出托盘待答复计数（claude 已回落 TUI，其实可答）。
+      // v2.3.0（S2b）精确清理：① 断连连接自己的分桶整体清（其上的远程挂起随连接消亡）；
+      // ② 其余分桶只清 local 栏——releaseAll 释放的是全部本地挂起，与承载连接无关；仍连接
+      // 的其它连接上的远程挂起保留（只随自己那条连接的断开清）。
+      let changed = heldByConnection.delete(e.connectionId)
+      for (const [cid, counts] of heldByConnection) {
+        for (const [taskId, entry] of counts) {
+          if (entry.local === 0) continue
+          entry.local = 0
+          changed = true
+          if (entry.remote === 0) counts.delete(taskId)
+        }
+        if (counts.size === 0) heldByConnection.delete(cid)
+      }
+      if (changed) {
+        syncHeldTaskIds()
+        recountAwaiting()
+      }
     })
   }
 
@@ -1186,7 +1314,9 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       }
       tasks.remove(task.id)
       activity.forget(task.id)
+      desktopNotify.forgetTask(task.id) // v2.3.0：删项目连带删任务——同 removeTask
     }
+    recountAwaiting() // v2.3.0 触发源④：删项目连带删任务
     projects.remove(id)
   }
 
@@ -1324,17 +1454,23 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
           task.modelMode
         )
         const settingsPath = await buildRemoteSettings(remoteCid, task.id, remoteEnv)
-        await remotePty.managerFor(remoteCid).spawnClaude(
+        const outcome = await remotePty.managerFor(remoteCid).spawnClaudeWithOutcome(
           task.id,
           buildResumeArgs(task.sessionId, task.name, {
             skipPermissions: task.skipPermissions === true,
             settingsPath
           }),
           task.cwd,
-          undefined,
           task.name, // v2.2.1 修复：resume 未传名——服务器推送显示 id
           projects.get(task.projectId)?.name
         )
+        // v2.3.0（确认单 1.1，恢复后再挂）：接回的是 server 侧存活任务（断连时的停止请求
+        // 压不出去、重启即丢 → 本地 stopped 而进程仍活；重连只认领 running 记录）。旧进程
+        // 沿用启动时 settings 里的世代，上面 noteSpawn 的自增覆盖不到它，此后该任务的 hook
+        // 会一直因世代不匹配被丢弃。把世代复位待认领：下一个 hook 经既有 canAdopt 规则
+        // （任务在跑）采纳其世代。重新 spawn 的路径不复位——否则旧进程的迟到 hook 会劫持
+        // 世代，那正是世代校验要防的。
+        if (outcome === 'attached') activity.markGenerationPending(task.id)
       } else {
         const settingsPath = await activity.buildSettings(task.id)
         // v1.4：沿用任务记录的 provider/model 元数据（与 skipPermissions 同语义——切换在下次恢复生效）
@@ -1386,6 +1522,8 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     // 已删任务当新会话拉回（实测「删掉的任务重连后又显示出来」）
     deletedSessions.add(task.sessionId)
     activity.forget(taskId) // v3.2 R8：settings 文件 + 内存态清理（远端文件留置——见 S4 concerns）
+    desktopNotify.forgetTask(taskId) // v2.3.0：通知器清理该任务的限频 / 合并状态
+    recountAwaiting() // v2.3.0 触发源④：删任务
     if (opts.deleteWorktree && task.worktreePath) {
       const project = projects.get(task.projectId)
       if (project) await worktreeRemove(project.dir, taskId)
@@ -1583,7 +1721,8 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     remotePty,
     answer: answerBridge,
     desktopNotify,
-    heldTaskIds
+    heldTaskIds,
+    attentionAwaitingCount: () => attentionAwaiting
   }
 }
 

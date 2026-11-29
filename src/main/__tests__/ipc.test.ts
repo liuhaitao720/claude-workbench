@@ -5,13 +5,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { HANDLE_CHANNELS, IpcChannels, SEND_CHANNELS } from '../../shared/ipc-channels'
+import type { AnswerPendingView } from '../../shared/answer-decision'
+import type { ClientFrame } from '../../shared/remote-protocol'
 import type {
+  ConnectionStateChangedEvent,
   NotifyConfig,
   ProjectRecord,
   ProviderConfig,
   ProviderRegistryState,
   SkillInfo,
   TaskActivityEvent,
+  TaskAttentionEvent,
   TaskRecord
 } from '../../shared/types'
 
@@ -120,8 +124,12 @@ vi.mock('../pty-manager', async (importOriginal) => {
   return { ...actual, PtyManager: FakePtyManager }
 })
 
-import { isSafeExternalUrl, registerIpcHandlers } from '../ipc'
+import { createAppContext, isSafeExternalUrl, registerIpcHandlers, type AppContext } from '../ipc'
+import { RemotePtyHub, RemotePtyManager } from '../remote-pty'
+import type { ConnectionManager } from '../ssh/connection-manager'
 import { CliRunner } from '../cli-runner'
+import type { DesktopNotifyDeps, NotifyHandle, NotifyInput, WindowStateProbe } from '../desktop-notify'
+import { translate } from '../../shared/i18n'
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   const entry = h.handleCalls.find(([c]) => c === channel)
@@ -559,6 +567,9 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
         'https://qyapi.weixin.qq.com/send?key=k',
         true
       )
+      // v2.3.0（确认单 §11）：webhook 事件缺省改为只留「等待答复 + 进程退出」——本用例验证的
+      // 「Stop hook + 显式停止合并推送」须显式打开 stop 开关
+      await invoke(IpcChannels.NotifyEventsSet, undefined, { stop: true })
       const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, h.tempDir)
       const task = await invoke<TaskRecord>(IpcChannels.TasksCreate, proj.id, '推送任务', {
         isolation: 'shared'
@@ -1108,5 +1119,848 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
     } finally {
       runPlugin.mockRestore()
     }
+  })
+})
+
+/**
+ * v2.3.0 注意力事件 × 托盘待答复计数（确认单 1.1 / 1.2 / 1.33）。
+ * 与上面用例分开建 ctx：这里需要 `onAttentionChange` 旁路，故每个用例自己 `boot()`。
+ */
+describe('v2.3.0 注意力事件与托盘待答复计数（createAppContext + onAttentionChange）', () => {
+  /** 每次值变化的 awaiting 计数序列（仅变化时追加——见各用例的 toEqual 断言） */
+  let awaitingChanges: number[]
+  let ctx: AppContext
+
+  /** 建上下文（onAttentionChange 固定接入；extra 供个别用例追加注入） */
+  function boot(extra: { connection?: ConnectionManager } = {}): void {
+    awaitingChanges = []
+    ctx = registerIpcHandlers(
+      createAppContext({
+        onAttentionChange: (c) => awaitingChanges.push(c.awaiting),
+        ...extra
+      })
+    )
+    h.ctx = ctx
+  }
+
+  beforeEach(() => {
+    h.tempDir = mkdtempSync(join(tmpdir(), 'cwb-ipc-'))
+    process.env['CWB_HOOK_SETTINGS_DIR'] = settingsDir()
+    process.env['CWB_SKILLS_USER_ROOT'] = join(h.tempDir, 'skills-user')
+    process.env['CWB_SKILLS_MARKET_HOME'] = join(h.tempDir, 'market-home')
+    h.handleCalls.length = 0
+    h.onCalls.length = 0
+    h.sent.length = 0
+    h.ptyInstances.length = 0
+    h.dialogResult = { canceled: false, filePaths: [] }
+    h.ctx = null
+  })
+
+  afterEach(() => {
+    delete process.env['CWB_HOOK_SETTINGS_DIR']
+    delete process.env['CWB_SKILLS_USER_ROOT']
+    delete process.env['CWB_SKILLS_MARKET_HOME']
+    rmSync(h.tempDir, { recursive: true, force: true })
+  })
+
+  /** v2.3.0 cwb:event:task-attention 广播流 */
+  function attentionEvents(): TaskAttentionEvent[] {
+    return h.sent
+      .filter((e) => e.channel === IpcChannels.TaskAttention)
+      .map((e) => e.payload as TaskAttentionEvent)
+  }
+
+  /** 新建一个 shared 任务（非 git 目录——终态不触发审查提示的 git 调用） */
+  async function createSharedTask(
+    dirName: string,
+    name: string
+  ): Promise<{ proj: ProjectRecord; task: TaskRecord }> {
+    const projDir = join(h.tempDir, 'work', dirName)
+    mkdirSync(projDir, { recursive: true })
+    const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, projDir)
+    const task = await invoke<TaskRecord>(IpcChannels.TasksCreate, proj.id, name, {
+      isolation: 'shared'
+    })
+    return { proj, task }
+  }
+
+  /** 读该任务 settings 里某事件的 hook URL 并 POST（真实 HTTP 往返；响应返回时裁决已落定） */
+  async function postHook(taskId: string, event: string, body = '{}'): Promise<void> {
+    const parsed = JSON.parse(readFileSync(settingsPathOf(taskId), 'utf8')) as {
+      hooks: Record<string, Array<{ hooks: Array<{ url: string }> }>>
+    }
+    const url = parsed.hooks[event]?.[0]?.hooks[0]?.url
+    if (url === undefined) throw new Error(`no hook url for ${event}`)
+    const res = await fetch(url, { method: 'POST', body })
+    expect(res.status).toBe(200)
+  }
+
+  async function statusOf(taskId: string): Promise<string | undefined> {
+    return (await invoke<TaskRecord[]>(IpcChannels.TasksList)).find((t) => t.id === taskId)?.status
+  }
+
+  it('真实 hook：POST PermissionRequest → 广播 { channel: TaskAttention, payload: { kind: permission, … } }，且在活动态广播之后', async () => {
+    boot()
+    const { task } = await createSharedTask('attn', '注意力')
+    const before = h.sent.length
+    await postHook(
+      task.id,
+      'PermissionRequest',
+      JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } })
+    )
+
+    const channels = h.sent.slice(before).map((e) => e.channel)
+    const idxActivity = channels.indexOf(IpcChannels.TaskActivity)
+    const idxAttention = channels.indexOf(IpcChannels.TaskAttention)
+    expect(idxActivity).toBeGreaterThanOrEqual(0)
+    expect(idxAttention).toBeGreaterThan(idxActivity) // 先活动态、后注意力事件
+
+    expect(attentionEvents()).toEqual([
+      {
+        taskId: task.id,
+        kind: 'permission',
+        at: expect.any(Number),
+        firstAt: expect.any(Number),
+        seq: 1,
+        questions: 1,
+        episodeQuestions: 1
+      }
+    ])
+    expect(attentionEvents()[0]?.firstAt).toBe(attentionEvents()[0]?.at)
+  })
+
+  it('onAttentionChange 仅在值变化时触发：同一任务第二条待答复 hook 不产生 0→1 之外的调用；attentionAwaitingCount 同源', async () => {
+    boot()
+    const { task } = await createSharedTask('count', '计数')
+    expect(awaitingChanges).toEqual([]) // 初值 0：不回调
+    expect(ctx.attentionAwaitingCount()).toBe(0)
+
+    await postHook(task.id, 'PermissionRequest')
+    expect(awaitingChanges).toEqual([1])
+    expect(ctx.attentionAwaitingCount()).toBe(1)
+
+    await postHook(task.id, 'PreToolUse') // 粘滞期内第二个待答复
+    expect(attentionEvents()).toHaveLength(2) // 事件照发
+    expect(awaitingChanges).toEqual([1]) // 计数未变：不回调
+
+    await postHook(task.id, 'Stop') // 离开 awaiting
+    expect(awaitingChanges).toEqual([1, 0])
+    expect(ctx.attentionAwaitingCount()).toBe(0)
+  })
+
+  it('多任务求和；只有 running 计入（待答复中的任务停止后不计）', async () => {
+    boot()
+    const a = await createSharedTask('multi-a', '甲')
+    const b = await createSharedTask('multi-b', '乙')
+    await postHook(a.task.id, 'PermissionRequest')
+    await postHook(b.task.id, 'Elicitation')
+    expect(awaitingChanges).toEqual([1, 2])
+
+    // 甲在待答复中被显式停止：活动态仍停在 awaiting，但 status 不再是 running → 不计
+    await invoke(IpcChannels.TasksStop, a.task.id)
+    expect(ctx.activity.current(a.task.id)).toBe('awaiting')
+    expect(awaitingChanges).toEqual([1, 2, 1])
+  })
+
+  it('任务在 heldTaskIds 里时计数不含它；挂起登记的 +1 / −1 都刷新计数', async () => {
+    boot()
+    const { task } = await createSharedTask('held', '挂起')
+    await postHook(task.id, 'PermissionRequest')
+    expect(awaitingChanges).toEqual([1])
+
+    ctx.answer.handleServerPending('conn-1', {
+      pendingId: 'p-1',
+      taskId: task.id,
+      event: 'PermissionRequest',
+      kind: 'permission',
+      taskName: '挂起',
+      questions: []
+    })
+    expect(ctx.heldTaskIds.has(task.id)).toBe(true)
+    expect(awaitingChanges).toEqual([1, 0])
+
+    ctx.answer.handleServerResolved('conn-1', 'p-1', task.id, 'phone', 'cancelled')
+    expect(ctx.heldTaskIds.has(task.id)).toBe(false)
+    expect(awaitingChanges).toEqual([1, 0, 1])
+  })
+
+  it('显式停止不发 exit（状态确已落 stopped；计数回落；通知器 forgetTask 被调）', async () => {
+    boot()
+    const { task } = await createSharedTask('stop', '显式停止')
+    await postHook(task.id, 'PermissionRequest')
+    const forget = vi.spyOn(ctx.desktopNotify, 'forgetTask')
+
+    await invoke(IpcChannels.TasksStop, task.id)
+    expect(await statusOf(task.id)).toBe('stopped') // 前提：确实停了（非「什么都没发生」）
+    expect(attentionEvents().map((e) => e.kind)).toEqual(['permission']) // 无 exit
+    expect(awaitingChanges).toEqual([1, 0])
+    expect(forget).toHaveBeenCalledTimes(1)
+    expect(forget).toHaveBeenCalledWith(task.id)
+  })
+
+  it('quiet 停止不发 exit（状态确已落 stopped）', async () => {
+    boot()
+    const { task } = await createSharedTask('quiet', '静默停止')
+    await ctx.stopTask(task.id, { quiet: true })
+    expect(await statusOf(task.id)).toBe('stopped') // 前提
+    expect(attentionEvents()).toEqual([])
+  })
+
+  it('应用退出中（markQuitting 已置位）不发 exit（状态确已落 exited）', async () => {
+    boot()
+    const { task } = await createSharedTask('quit', '退出中')
+    ctx.markQuitting()
+    currentPty().kill(task.id)
+    expect(await statusOf(task.id)).toBe('exited') // 前提
+    expect(attentionEvents()).toEqual([])
+  })
+
+  it('进程自行退出发 exit（firstAt=at、seq=1、questions=0）；终态调用 forgetTask；重复退出不重发', async () => {
+    boot()
+    const { task } = await createSharedTask('exit', '退出事件')
+    const forget = vi.spyOn(ctx.desktopNotify, 'forgetTask')
+
+    currentPty().kill(task.id)
+    expect(await statusOf(task.id)).toBe('exited')
+    expect(attentionEvents()).toEqual([
+      {
+        taskId: task.id,
+        kind: 'exit',
+        at: expect.any(Number),
+        firstAt: expect.any(Number),
+        seq: 1,
+        questions: 0,
+        episodeQuestions: 0
+      }
+    ])
+    expect(attentionEvents()[0]?.firstAt).toBe(attentionEvents()[0]?.at)
+    expect(forget).toHaveBeenCalledTimes(1)
+    expect(forget).toHaveBeenCalledWith(task.id)
+
+    currentPty().callbacks.onExit(task.id) // 终态幂等：不重复发
+    expect(attentionEvents()).toHaveLength(1)
+  })
+
+  it('删除任务 / 删除项目连带删任务 → 计数回落 + forgetTask', async () => {
+    boot()
+    const a = await createSharedTask('del-a', '删任务')
+    const b = await createSharedTask('del-b', '删项目')
+    await postHook(a.task.id, 'PermissionRequest')
+    await postHook(b.task.id, 'PermissionRequest')
+    expect(awaitingChanges).toEqual([1, 2])
+    const forget = vi.spyOn(ctx.desktopNotify, 'forgetTask')
+
+    await ctx.removeTask(a.task.id, { deleteWorktree: false })
+    expect(awaitingChanges).toEqual([1, 2, 1])
+    expect(forget).toHaveBeenCalledWith(a.task.id)
+
+    await ctx.removeProject(b.proj.id)
+    expect(awaitingChanges).toEqual([1, 2, 1, 0])
+    expect(forget).toHaveBeenCalledWith(b.task.id)
+    expect(ctx.attentionAwaitingCount()).toBe(0)
+  })
+
+  it('世代认领：记录为 running 但无活动态的任务（重启后被认领的保活任务）→ 采纳 hook 的世代；非 running 记录仍丢弃', async () => {
+    boot()
+    const live = await createSharedTask('adopt-live', '保活')
+    const dead = await createSharedTask('adopt-dead', '已停')
+    await invoke(IpcChannels.TasksStop, dead.task.id)
+
+    // 模拟「重启后被认领」：本进程没有这两个任务的 noteSpawn（活动态被清掉）
+    ctx.activity.forget(live.task.id)
+    ctx.activity.forget(dead.task.id)
+    expect(ctx.activity.current(live.task.id)).toBeUndefined()
+
+    const post = (taskId: string, epoch: number): Promise<Response> =>
+      fetch(`http://127.0.0.1:${ctx.activity.port}/hook/PermissionRequest?e=${epoch}&t=${taskId}`, {
+        method: 'POST',
+        body: '{}'
+      })
+    expect((await post(dead.task.id, 5)).status).toBe(200) // 非 running：不认领
+    expect(ctx.activity.current(dead.task.id)).toBeUndefined()
+    expect(awaitingChanges).toEqual([])
+
+    expect((await post(live.task.id, 5)).status).toBe(200) // running：采纳世代 5
+    expect(ctx.activity.current(live.task.id)).toBe('awaiting')
+    expect(awaitingChanges).toEqual([1])
+    expect(attentionEvents().map((e) => e.kind)).toEqual(['permission'])
+
+    // 采纳后异代 hook 照旧丢弃
+    await post(live.task.id, 6)
+    expect(ctx.activity.current(live.task.id)).toBe('awaiting')
+    expect(attentionEvents()).toHaveLength(1)
+  })
+
+  it('挂起登记残留：连接断开（releaseAll 不经 onResolved）→ 非 connected 态按连接清空挂起登记并刷新计数；connected 态不清', async () => {
+    const stateCbs: Array<(e: ConnectionStateChangedEvent) => void> = []
+    const connection = {
+      onStateChange: (cb: (e: ConnectionStateChangedEvent) => void) => {
+        stateCbs.push(cb)
+        return () => {}
+      },
+      onLog: () => () => {}
+    } as unknown as ConnectionManager
+    boot({ connection })
+    const { task } = await createSharedTask('release', '断连')
+    await postHook(task.id, 'PermissionRequest')
+
+    ctx.answer.handleServerPending('conn-1', {
+      pendingId: 'p-1',
+      taskId: task.id,
+      event: 'PermissionRequest',
+      kind: 'permission',
+      taskName: '断连',
+      questions: []
+    })
+    expect(ctx.heldTaskIds.size).toBe(1)
+    expect(awaitingChanges).toEqual([1, 0])
+
+    // 前提：ipc 确实订阅了连接状态
+    expect(stateCbs.length).toBeGreaterThan(0)
+    // connected 态：挂起仍有效，不清
+    for (const cb of stateCbs) cb({ connectionId: 'conn-1', state: 'connected' })
+    expect(ctx.heldTaskIds.size).toBe(1)
+    expect(awaitingChanges).toEqual([1, 0])
+
+    // 断连：releaseAll 只 resolve 挂起的 Promise、不回调 onResolved——登记必须在此清，
+    // 否则任务被永久排除出托盘待答复计数
+    for (const cb of stateCbs) cb({ connectionId: 'conn-1', state: 'reconnecting', attempt: 1 })
+    expect(ctx.heldTaskIds.size).toBe(0)
+    expect(awaitingChanges).toEqual([1, 0, 1])
+    expect(ctx.attentionAwaitingCount()).toBe(1)
+  })
+
+  /**
+   * v2.3.0 S2b：连接替身——状态回调可注入；远程分支用到的 exec / sftp 走最小桩
+   * （HOME=/home/vm；settings 写入被记录，供读取某次 spawn 捕获的世代）。
+   */
+  function fakeConnection(): {
+    connection: ConnectionManager
+    settingsWrites: Array<{ path: string; content: string }>
+    emitState: (connectionId: string, state: ConnectionStateChangedEvent['state']) => void
+  } {
+    const stateCbs: Array<(e: ConnectionStateChangedEvent) => void> = []
+    const settingsWrites: Array<{ path: string; content: string }> = []
+    const connection = {
+      onStateChange: (cb: (e: ConnectionStateChangedEvent) => void) => {
+        stateCbs.push(cb)
+        return () => {}
+      },
+      onLog: () => () => {},
+      getState: () => 'offline',
+      connect: async () => {},
+      exec: async () => ({ code: 0, stdout: '/home/vm\n', stderr: '' }),
+      sftp: async () => ({
+        writeFile: async (path: string, content: string) => {
+          settingsWrites.push({ path, content })
+        },
+        readFile: async () => {
+          throw new Error('not found') // VM 侧 ~/.cwb/providers.json 不存在 → 不注入
+        }
+      })
+    } as unknown as ConnectionManager
+    return {
+      connection,
+      settingsWrites,
+      emitState: (connectionId, state) => {
+        for (const cb of [...stateCbs]) cb({ connectionId, state })
+      }
+    }
+  }
+
+  /** VM 侧 settings 内容里 PermissionRequest 的 hook 世代（URL 的 e=） */
+  function epochOfSettings(write: { path: string; content: string } | undefined): number {
+    if (write === undefined) throw new Error('no settings write captured')
+    const parsed = JSON.parse(write.content) as {
+      hooks: Record<string, Array<{ hooks: Array<{ url: string }> }>>
+    }
+    const url = parsed.hooks.PermissionRequest?.[0]?.hooks[0]?.url
+    const m = url !== undefined ? /[?&]e=(\d+)/.exec(url) : null
+    if (m === null) throw new Error(`no epoch in hook url: ${String(url)}`)
+    return Number(m[1])
+  }
+
+  /**
+   * 远程项目（连接离线注册——不探测不导入）+ 远程任务：走 ctx 的远程分支建
+   * （settings 经 sftp 写 VM；spawn 结果由打桩入口决定）。调用方须先对
+   * RemotePtyHub.prototype.hookUrlBaseFor / RemotePtyManager.prototype.spawnClaudeWithOutcome 打桩
+   * ——本文件无传输工厂注入缝，真实 spawn 无法在此驱动。
+   */
+  async function createRemoteTask(
+    conn: ReturnType<typeof fakeConnection>,
+    dirName: string,
+    name: string
+  ): Promise<{ task: TaskRecord; firstEpoch: number }> {
+    const dir = join(h.tempDir, 'work', dirName)
+    mkdirSync(dir, { recursive: true })
+    const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, dir, 'conn-vm')
+    const task = await invoke<TaskRecord>(IpcChannels.TasksCreate, proj.id, name, {
+      isolation: 'shared'
+    })
+    expect(await statusOf(task.id)).toBe('running')
+    return { task, firstEpoch: epochOfSettings(conn.settingsWrites.at(-1)) }
+  }
+
+  /** 直接按世代 POST PermissionRequest（远程任务的 settings 不落本机，故不读 settings 文件） */
+  function postEpoch(epoch: number, taskId: string): Promise<Response> {
+    return fetch(
+      `http://127.0.0.1:${ctx.activity.port}/hook/PermissionRequest?e=${epoch}&t=${taskId}`,
+      { method: 'POST', body: '{}' }
+    )
+  }
+
+  it('v2.3.0 恢复后接回旧进程（attached）→ 旧世代的 hook 被采纳、活动态变红；采纳后异代 hook 仍丢弃', async () => {
+    const conn = fakeConnection()
+    boot({ connection: conn.connection })
+    try {
+      vi.spyOn(RemotePtyHub.prototype, 'hookUrlBaseFor').mockResolvedValue('http://127.0.0.1:31280')
+      const spawn = vi
+        .spyOn(RemotePtyManager.prototype, 'spawnClaudeWithOutcome')
+        .mockResolvedValue('spawned')
+      const { task, firstEpoch } = await createRemoteTask(conn, 'gen-attach', '再挂')
+      // 模拟「本地记录 stopped 而 VM 进程仍活」：停止只落本地状态（替身不杀远端）
+      await invoke(IpcChannels.TasksStop, task.id)
+      expect(await statusOf(task.id)).toBe('stopped')
+
+      spawn.mockResolvedValue('attached') // resume 撞上 server 存活任务 → 接回旧进程
+      await invoke<TaskRecord>(IpcChannels.TasksResume, task.id)
+      expect(await statusOf(task.id)).toBe('running') // 前提：恢复确实成功
+
+      // 旧进程沿用首建时的世代——采纳：活动态变红、计数 1
+      expect((await postEpoch(firstEpoch, task.id)).status).toBe(200)
+      expect(ctx.activity.current(task.id)).toBe('awaiting')
+      expect(awaitingChanges).toEqual([1])
+      expect(attentionEvents().map((e) => e.kind)).toEqual(['permission'])
+      // 采纳后异代（含本次 resume 自增出的世代）照旧丢弃——世代校验未被放宽
+      expect((await postEpoch(firstEpoch + 1, task.id)).status).toBe(200)
+      expect((await postEpoch(firstEpoch + 7, task.id)).status).toBe(200)
+      expect(attentionEvents()).toHaveLength(1)
+      expect(ctx.activity.current(task.id)).toBe('awaiting')
+      expect(awaitingChanges).toEqual([1])
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('v2.3.0 恢复后重新 spawn（spawned）→ 新世代 hook 生效、旧世代 hook 仍丢弃（不放宽成「第一个 hook 的世代为准」）', async () => {
+    const conn = fakeConnection()
+    boot({ connection: conn.connection })
+    try {
+      vi.spyOn(RemotePtyHub.prototype, 'hookUrlBaseFor').mockResolvedValue('http://127.0.0.1:31280')
+      const spawn = vi
+        .spyOn(RemotePtyManager.prototype, 'spawnClaudeWithOutcome')
+        .mockResolvedValue('spawned')
+      const { task, firstEpoch } = await createRemoteTask(conn, 'gen-respawn', '重起')
+      await invoke(IpcChannels.TasksStop, task.id)
+      const writesBefore = conn.settingsWrites.length
+
+      await invoke<TaskRecord>(IpcChannels.TasksResume, task.id) // server 上已消亡 → 新起进程
+      expect(await statusOf(task.id)).toBe('running') // 前提：恢复确实成功
+      expect(spawn).toHaveBeenCalledTimes(2) // 首建 + 本次 resume
+      // resume 重写的 settings 捕获新世代（noteSpawn 自增）
+      const resumedEpoch = epochOfSettings(conn.settingsWrites[writesBefore])
+      expect(resumedEpoch).toBe(firstEpoch + 1)
+
+      // 旧进程世代的 hook（迟到）→ 丢弃：活动态不动、无注意力事件、计数不变
+      expect((await postEpoch(firstEpoch, task.id)).status).toBe(200)
+      expect(ctx.activity.current(task.id)).toBe('idle')
+      expect(attentionEvents()).toEqual([])
+      expect(awaitingChanges).toEqual([])
+      // 新世代 → 生效
+      expect((await postEpoch(resumedEpoch, task.id)).status).toBe(200)
+      expect(ctx.activity.current(task.id)).toBe('awaiting')
+      expect(attentionEvents().map((e) => e.kind)).toEqual(['permission'])
+      expect(awaitingChanges).toEqual([1])
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  /**
+   * 本地任务真实挂起（走 answerBridge.requestHold 的全部门控），分两步：
+   * 1) fireLocalHold：POST 可作答 hook。响应要等挂起落定，故不 await——返回该 fetch 供用例
+   *    收尾（async 函数 return Promise 会被展平等待，不能包在 async 里返回）；
+   * 2) ackLocalHold：等上行帧 → 测试扮演 server 回执（handleServerPending 命中本地上行的
+   *    pendingId 即 ack）→ 等 bridge 在续体里回调 onPending（登记落定）。
+   */
+  function fireLocalHold(taskId: string): Promise<Response> {
+    const parsed = JSON.parse(readFileSync(settingsPathOf(taskId), 'utf8')) as {
+      hooks: Record<string, Array<{ hooks: Array<{ url: string }> }>>
+    }
+    const url = parsed.hooks.PermissionRequest?.[0]?.hooks[0]?.url
+    if (url === undefined) throw new Error(`no hook url for PermissionRequest (${taskId})`)
+    return fetch(url, {
+      method: 'POST',
+      body: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } })
+    })
+  }
+
+  async function ackLocalHold(uplinked: ClientFrame[], taskId: string): Promise<void> {
+    const found: { view: AnswerPendingView | undefined } = { view: undefined }
+    await vi.waitFor(() => {
+      for (const frame of uplinked) {
+        if (frame.type === 'answer.pending' && frame.pending.taskId === taskId) found.view = frame.pending
+      }
+      expect(found.view).toBeDefined() // 前提：本地挂起确实上行了（否则后面无登记可清）
+    })
+    const view = found.view
+    if (view === undefined) throw new Error('unreachable')
+    ctx.answer.handleServerPending('conn-a', view, `https://example.invalid/${view.pendingId}`)
+    await vi.waitFor(() => expect(ctx.heldTaskIds.has(taskId)).toBe(true))
+  }
+
+  it('v2.3.0 挂起登记精确清理：断连 → 清该连接分桶 + 全部本地挂起登记（releaseAll 不经 onResolved）；仍连接的其它连接上的远程挂起保留', async () => {
+    const conn = fakeConnection()
+    boot({ connection: conn.connection })
+    try {
+      // 本地挂起走真实 requestHold：answer 开启 + 可承载连接固定为 conn-a + 上行帧视为送出
+      await invoke(IpcChannels.AnswerConfigSet, undefined, { enabled: true })
+      vi.spyOn(ctx.remotePty, 'answerConnectionId').mockResolvedValue('conn-a')
+      const uplinked: ClientFrame[] = []
+      vi.spyOn(ctx.remotePty, 'sendFrame').mockImplementation((_cid, frame) => {
+        uplinked.push(frame)
+        return true
+      })
+      const localA = await createSharedTask('held-local-a', '本地甲')
+      const localB = await createSharedTask('held-local-b', '本地乙')
+      const remoteA = await createSharedTask('held-remote-a', '远程甲')
+      const remoteB = await createSharedTask('held-remote-b', '远程乙')
+      const remoteC = await createSharedTask('held-remote-c', '远程丙')
+      const pendingOf = (id: string, name: string): AnswerPendingView => ({
+        pendingId: `srv-${id}`,
+        taskId: id,
+        event: 'PermissionRequest',
+        kind: 'permission',
+        taskName: name,
+        questions: []
+      })
+      // 远程任务先进入待答复（空体 hook 不可作答 → 立即 200，不挂起）
+      for (const t of [remoteA, remoteB, remoteC]) await postHook(t.task.id, 'PermissionRequest')
+      // 远程挂起：pendingId 由 server 生成，经 handleServerPending 的远程路径回调 onPending
+      ctx.answer.handleServerPending('conn-a', pendingOf(remoteA.task.id, '远程甲'))
+      ctx.answer.handleServerPending('conn-b', pendingOf(remoteB.task.id, '远程乙'))
+      ctx.answer.handleServerPending('conn-c', pendingOf(remoteC.task.id, '远程丙'))
+      // 本地挂起 ×2（都由 conn-a 承载）——此时本地甲/乙的活动态都是 awaiting
+      const responses = [fireLocalHold(localA.task.id), fireLocalHold(localB.task.id)]
+      await ackLocalHold(uplinked, localA.task.id)
+      await ackLocalHold(uplinked, localB.task.id)
+      expect(ctx.heldTaskIds.size).toBe(5)
+      expect(ctx.attentionAwaitingCount()).toBe(0)
+
+      // ① 断的是非承载连接 conn-c：C 自己的远程挂起随连接清；本地挂起被 releaseAll 释放
+      //    （不经 onResolved）→ 登记必须一并清；仍连接的 A / B 上的远程挂起保留
+      conn.emitState('conn-c', 'reconnecting')
+      expect(ctx.heldTaskIds.has(localA.task.id)).toBe(false)
+      expect(ctx.heldTaskIds.has(localB.task.id)).toBe(false)
+      expect(ctx.heldTaskIds.has(remoteC.task.id)).toBe(false)
+      expect(ctx.heldTaskIds.has(remoteA.task.id)).toBe(true)
+      expect(ctx.heldTaskIds.has(remoteB.task.id)).toBe(true)
+      expect(ctx.attentionAwaitingCount()).toBe(3) // 本地甲/乙 + 远程丙回到计数
+
+      // ② 承载连接 conn-a 断开（先在仍连接的 A 上再挂一条本地任务作对照）：A 分桶整体清
+      //    （其上的远程挂起 + 全部本地挂起）；B 仍连接 → 远程挂起保留
+      const localC = await createSharedTask('held-local-c', '本地丙')
+      responses.push(fireLocalHold(localC.task.id))
+      await ackLocalHold(uplinked, localC.task.id)
+      conn.emitState('conn-a', 'offline')
+      expect(ctx.heldTaskIds.has(localC.task.id)).toBe(false)
+      expect(ctx.heldTaskIds.has(remoteA.task.id)).toBe(false)
+      expect(ctx.heldTaskIds.has(remoteB.task.id)).toBe(true)
+      expect(ctx.attentionAwaitingCount()).toBe(5)
+
+      // 挂起的 hook 响应随 releaseAll 落定（200 空体回落 TUI）
+      for (const response of responses) expect((await response).status).toBe(200)
+    } finally {
+      ctx.answer.releaseAll() // 早退路径也不留悬挂的 hook 请求
+      vi.restoreAllMocks()
+    }
+  })
+})
+
+/**
+ * v2.3.0 桌面提醒装配（确认单 1.21–1.26 / 1.31；装配点 A-2 / A-3 / A-4 / A-12）。
+ * 通知器自身的逻辑在 desktop-notify.test.ts；这里只验 createAppContext 的接线：注意力事件
+ * → 通知器、前台上报 → 抑制、点击 → revealWindow 后 NotifyOpen、发送失败 → NotifyFailed、
+ * 挂起任务排除、开关取自 settings。
+ * 合并窗口是 2 秒定时器：POST 前只伪造 setTimeout / clearTimeout（HTTP 往返与活动态 tick 用
+ * 的是各自捕获的计时器，不受影响），POST 后推进；步骤结束即还原真实计时器。
+ */
+describe('v2.3.0 桌面提醒装配（createAppContext + desktopNotify 注入）', () => {
+  /** 合并窗口 2 秒（确认单 1.24） */
+  const MERGE_MS = 2_000
+  let ctx: AppContext
+  /** 可变窗口状态桩（照 WindowStateProbe 的四个探针） */
+  const win = { focused: false, minimized: false, visible: true, fullScreen: false }
+  const revealWindow = vi.fn()
+  const windowState: WindowStateProbe = {
+    isFocused: () => win.focused,
+    isMinimized: () => win.minimized,
+    isVisible: () => win.visible,
+    isFullScreen: () => win.fullScreen,
+    revealWindow
+  }
+
+  /** 通知实例替身：记 show 次数与已注册的事件回调（点击由用例触发） */
+  function makeHandle(): NotifyHandle & { shown: number; emit(event: 'click' | 'failed'): void } {
+    const handlers: Record<'click' | 'failed', Array<() => void>> = { click: [], failed: [] }
+    const handle = {
+      shown: 0,
+      on: (event: 'click' | 'failed', cb: () => void) => {
+        handlers[event].push(cb)
+      },
+      show: () => {
+        handle.shown += 1
+      },
+      emit: (event: 'click' | 'failed') => {
+        for (const cb of [...handlers[event]]) cb()
+      }
+    }
+    return handle
+  }
+
+  /** 工厂产出的通知实例（按产出顺序；取来模拟点击） */
+  const handles: Array<ReturnType<typeof makeHandle>> = []
+  const factory = vi.fn((_input: NotifyInput): NotifyHandle => {
+    const handle = makeHandle()
+    handles.push(handle)
+    return handle
+  })
+
+  /** 在伪造的 setTimeout 下跑一段异步步骤（POST + 推进合并窗口），结束后还原真实计时器 */
+  async function withFakeTimers(step: () => Promise<void>): Promise<void> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await step()
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  function bootNotify(deps?: DesktopNotifyDeps): void {
+    ctx = registerIpcHandlers(createAppContext(deps === undefined ? {} : { desktopNotify: deps }))
+    h.ctx = ctx
+  }
+
+  /** 新建一个 shared 任务（非 git 目录——终态不触发审查提示的 git 调用） */
+  async function createSharedTask(
+    dirName: string,
+    name: string
+  ): Promise<{ proj: ProjectRecord; task: TaskRecord }> {
+    const projDir = join(h.tempDir, 'work', dirName)
+    mkdirSync(projDir, { recursive: true })
+    const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, projDir)
+    const task = await invoke<TaskRecord>(IpcChannels.TasksCreate, proj.id, name, {
+      isolation: 'shared'
+    })
+    return { proj, task }
+  }
+
+  /** 读该任务 settings 里某事件的 hook URL 并 POST（真实 HTTP 往返；响应返回时裁决已落定） */
+  async function postHook(taskId: string, event: string, body = '{}'): Promise<void> {
+    const parsed = JSON.parse(readFileSync(settingsPathOf(taskId), 'utf8')) as {
+      hooks: Record<string, Array<{ hooks: Array<{ url: string }> }>>
+    }
+    const url = parsed.hooks[event]?.[0]?.hooks[0]?.url
+    if (url === undefined) throw new Error(`no hook url for ${event}`)
+    const res = await fetch(url, { method: 'POST', body })
+    expect(res.status).toBe(200)
+  }
+
+  async function statusOf(taskId: string): Promise<string | undefined> {
+    return (await invoke<TaskRecord[]>(IpcChannels.TasksList)).find((t) => t.id === taskId)?.status
+  }
+
+  /** 某通道的广播流 */
+  function sentOf(channel: string): Array<{ channel: string; payload: unknown }> {
+    return h.sent.filter((e) => e.channel === channel)
+  }
+
+  beforeEach(() => {
+    h.tempDir = mkdtempSync(join(tmpdir(), 'cwb-ipc-'))
+    process.env['CWB_HOOK_SETTINGS_DIR'] = settingsDir()
+    process.env['CWB_SKILLS_USER_ROOT'] = join(h.tempDir, 'skills-user')
+    process.env['CWB_SKILLS_MARKET_HOME'] = join(h.tempDir, 'market-home')
+    h.handleCalls.length = 0
+    h.onCalls.length = 0
+    h.sent.length = 0
+    h.ptyInstances.length = 0
+    h.dialogResult = { canceled: false, filePaths: [] }
+    h.ctx = null
+    factory.mockClear()
+    handles.length = 0
+    revealWindow.mockReset()
+    win.focused = false
+    win.minimized = false
+    win.visible = true
+    win.fullScreen = false
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    delete process.env['CWB_HOOK_SETTINGS_DIR']
+    delete process.env['CWB_SKILLS_USER_ROOT']
+    delete process.env['CWB_SKILLS_MARKET_HOME']
+    rmSync(h.tempDir, { recursive: true, force: true })
+  })
+
+  it('A-2/A-4：开关开（缺省）且失焦 → 真实 POST PermissionRequest → 合并窗口到期后工厂被调（正文只有任务名 / 项目名 / 种类）；模拟点击 → revealWindow 先于 NotifyOpen(taskId)', async () => {
+    bootNotify({ notificationFactory: factory, windowState })
+    const { proj, task } = await createSharedTask('notify', '提醒任务')
+    await withFakeTimers(async () => {
+      await postHook(
+        task.id,
+        'PermissionRequest',
+        JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo SECRET-CMD-TOKEN' } })
+      )
+      expect(sentOf(IpcChannels.TaskAttention)).toHaveLength(1) // S2 的广播不受接线影响
+      expect(factory).not.toHaveBeenCalled() // 2 秒窗口内先不发
+      await vi.advanceTimersByTimeAsync(MERGE_MS)
+    })
+    expect(factory).toHaveBeenCalledTimes(1)
+    const input = factory.mock.calls[0]?.[0]
+    expect(input).toEqual({
+      title: translate('zh', 'notify.title.awaiting'),
+      body: `提醒任务 · ${proj.name} · ${translate('zh', 'attention.kind.permission')}`
+    })
+    // 1.23：通知是窗口外表面——不含命令 / 问题原文
+    expect(input?.body).not.toContain('SECRET-CMD-TOKEN')
+    expect(input?.body).not.toContain('Bash')
+
+    // 模拟点击：revealWindow 被调的那一刻 NotifyOpen 还没发出，随后恰发一条、带该 taskId
+    expect(handles[0]).toBeDefined()
+    const beforeClick = h.sent.length
+    const sentAtReveal: number[] = []
+    revealWindow.mockImplementation(() => {
+      sentAtReveal.push(h.sent.length)
+    })
+    handles[0]?.emit('click')
+    expect(revealWindow).toHaveBeenCalledTimes(1)
+    expect(sentAtReveal).toEqual([beforeClick])
+    expect(h.sent.slice(beforeClick)).toEqual([
+      { channel: IpcChannels.NotifyOpen, payload: { taskId: task.id } }
+    ])
+  })
+
+  it('A-3：前台匹配（有焦点 ∧ 未最小化 ∧ 可见 ∧ ReportForeground=该任务）→ 不调；人在看别的任务时照发（阳性对照）；清零入口 ReportForeground(null) 后恢复通知', async () => {
+    bootNotify({ notificationFactory: factory, windowState })
+    const watched = await createSharedTask('fg-watched', '正在看')
+    const other = await createSharedTask('fg-other', '别的任务')
+    win.focused = true
+
+    fire(IpcChannels.ReportForeground, watched.task.id) // 前台 = 正在看
+    await withFakeTimers(async () => {
+      await postHook(watched.task.id, 'PermissionRequest') // 它就在眼前 → 静默
+      await postHook(other.task.id, 'PermissionRequest') // 别的任务在等 → 通知（阳性对照）
+      await vi.advanceTimersByTimeAsync(MERGE_MS)
+    })
+    expect(factory).toHaveBeenCalledTimes(1)
+    expect(factory.mock.calls[0]?.[0]?.body).toBe(
+      `别的任务 · ${other.proj.name} · ${translate('zh', 'attention.kind.permission')}`
+    )
+
+    // 同一 ctx 再来一条「正在看」的事件：前台仍是它 → 继续静默
+    await withFakeTimers(async () => {
+      await postHook(watched.task.id, 'PreToolUse')
+      await vi.advanceTimersByTimeAsync(MERGE_MS)
+    })
+    expect(factory).toHaveBeenCalledTimes(1)
+
+    // 渲染进程重载：main.ts 在 did-start-loading / render-process-gone 上调清零入口（S3b 接线；此处直接打 SEND 通道）
+    fire(IpcChannels.ReportForeground, null)
+    await withFakeTimers(async () => {
+      await postHook(watched.task.id, 'Elicitation')
+      await vi.advanceTimersByTimeAsync(MERGE_MS)
+    })
+    expect(factory).toHaveBeenCalledTimes(2)
+    expect(factory.mock.calls[1]?.[0]?.body).toBe(
+      `正在看 · ${watched.proj.name} · ${translate('zh', 'attention.kind.form')}`
+    )
+  })
+
+  it('未注入 notificationFactory → 真实 POST 不产生通知、窗口探针一次不调；S2 的注意力广播照常', async () => {
+    const probe: WindowStateProbe = {
+      isFocused: vi.fn(() => false),
+      isMinimized: vi.fn(() => false),
+      isVisible: vi.fn(() => true),
+      isFullScreen: vi.fn(() => false),
+      revealWindow: vi.fn()
+    }
+    bootNotify({ windowState: probe })
+    const { task } = await createSharedTask('nofactory', '无工厂')
+    await withFakeTimers(async () => {
+      await postHook(task.id, 'PermissionRequest')
+      await vi.advanceTimersByTimeAsync(MERGE_MS * 3)
+    })
+    expect(sentOf(IpcChannels.TaskAttention)).toHaveLength(1)
+    for (const spy of Object.values(probe)) expect(spy).not.toHaveBeenCalled()
+    expect(sentOf(IpcChannels.NotifyOpen)).toEqual([])
+    expect(sentOf(IpcChannels.NotifyFailed)).toEqual([])
+  })
+
+  it('A-12：手机应答挂起中的任务（heldTaskIds 含它）→ 待答复事件不产生桌面通知；同 ctx 的未挂起任务照发（阳性对照）', async () => {
+    bootNotify({ notificationFactory: factory, windowState })
+    const held = await createSharedTask('held-notify', '挂起任务')
+    const free = await createSharedTask('free-notify', '自由任务')
+    await withFakeTimers(async () => {
+      await postHook(held.task.id, 'PermissionRequest')
+      await postHook(free.task.id, 'PermissionRequest')
+      // 进了手机应答挂起（与 S2 用例同法登记）：挂起期间终端里没有可答的对话框
+      ctx.answer.handleServerPending('conn-1', {
+        pendingId: 'p-1',
+        taskId: held.task.id,
+        event: 'PermissionRequest',
+        kind: 'permission',
+        taskName: '挂起任务',
+        questions: []
+      })
+      expect(ctx.heldTaskIds.has(held.task.id)).toBe(true)
+      await vi.advanceTimersByTimeAsync(MERGE_MS)
+    })
+    expect(factory).toHaveBeenCalledTimes(1)
+    expect(factory.mock.calls[0]?.[0]?.body).toBe(
+      `自由任务 · ${free.proj.name} · ${translate('zh', 'attention.kind.permission')}`
+    )
+  })
+
+  it('发送失败回落：show() 抛错 → 广播 { channel: NotifyFailed, payload: { taskId, reason: "show-threw" } }（reason 为元数据码）', async () => {
+    bootNotify({
+      notificationFactory: () => ({
+        on: () => {},
+        show: () => {
+          throw new Error('boom')
+        }
+      }),
+      windowState
+    })
+    const { task } = await createSharedTask('fail-notify', '失败任务')
+    const before = h.sent.length
+    await withFakeTimers(async () => {
+      await postHook(task.id, 'PermissionRequest')
+      await vi.advanceTimersByTimeAsync(MERGE_MS)
+    })
+    expect(h.sent.slice(before).filter((e) => e.channel === IpcChannels.NotifyFailed)).toEqual([
+      { channel: IpcChannels.NotifyFailed, payload: { taskId: task.id, reason: 'show-threw' } }
+    ])
+  })
+
+  it('完成类：开关取自 settings 的 desktopNotify 段（写入即时生效）；进程自行退出 → exit 事件即时通知（不进合并窗口）', async () => {
+    bootNotify({ notificationFactory: factory, windowState })
+    const first = await createSharedTask('exit-notify', '退出任务')
+    currentPty().kill(first.task.id)
+    expect(await statusOf(first.task.id)).toBe('exited') // 前提：确实退出了
+    expect(sentOf(IpcChannels.TaskAttention)).toHaveLength(1) // exit 事件照广播（S2）
+    expect(factory).not.toHaveBeenCalled() // exit 缺省关 → 不通知
+
+    ctx.appSettings.set({
+      desktopNotify: { awaiting: true, stop: false, stopFailure: true, exit: true }
+    })
+    const second = await createSharedTask('exit-notify-2', '退出任务二')
+    currentPty().kill(second.task.id)
+    expect(await statusOf(second.task.id)).toBe('exited')
+    expect(factory).toHaveBeenCalledTimes(1) // 完成类即时发送，无需推进定时器
+    expect(factory.mock.calls[0]?.[0]).toEqual({
+      title: translate('zh', 'notify.title.exit'),
+      body: `退出任务二 · ${second.proj.name} · ${translate('zh', 'attention.kind.exit')}`
+    })
   })
 })

@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
-import type { TaskActivityEvent } from '../shared/types'
+import type { AttentionKind, TaskActivityEvent, TaskAttentionEvent } from '../shared/types'
 
 /**
  * 任务活动状态裁决器 + claude hooks HTTP 接收端（S7 v3.2 事件驱动改造）。
@@ -27,6 +27,19 @@ export type TaskActivity = TaskActivityEvent['activity']
 
 type ActivitySource = 'hook' | 'local' | 'bytes'
 
+/**
+ * v2.3.0 一段 awaiting（一次粘滞期）内的注意力累计（确认单 1.5 / 1.6）。活动态真正离开
+ * awaiting 时归零（见 publish）——下一段的 firstAt / seq / episodeQuestions 重新起算。
+ */
+interface AttentionEpisode {
+  /** 本段最早时刻（0=空段） */
+  firstAt: number
+  /** 本段已发出的待答复 hook 数 */
+  seq: number
+  /** 本段累计问题数 */
+  episodeQuestions: number
+}
+
 interface TaskState {
   /** settings URL 捕获的世代号；noteSpawn 自增作废旧 PTY 迟到 hook */
   epoch: number
@@ -42,6 +55,8 @@ interface TaskState {
   busyAffirmedAt: number
   /** Stop hook 上报 background_tasks/session_crons 非空（记录不展示，见 S7 concerns） */
   backgroundWork: boolean
+  /** v2.3.0 本段 awaiting 的注意力累计（仅待答复类事件写入；离开 awaiting 归零） */
+  episode: AttentionEpisode
 }
 
 export interface TaskActivityOptions {
@@ -65,6 +80,21 @@ export interface TaskActivityOptions {
   onPending?: (
     req: { taskId: string; event: string; body: string }
   ) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null
+  /**
+   * v2.3.0 世代认领（确认单 1.1）：重启 / 重连后被认领的保活任务（如 server 侧保活的
+   * 远程任务）没有经历过本进程的 noteSpawn，其 hook 携带的是上一进程写进 settings 的
+   * epoch。状态缺失或 epoch 仍为 0 时以此判定「该任务确实在跑」→ 采纳到达 hook 的 epoch
+   * 重新同步世代。只在上述两种状态下才会被询问；缺省=不认领（旧行为）。
+   */
+  canAdopt?: (taskId: string) => boolean
+  /**
+   * v2.3.0 hook 级注意力事件外送（确认单 1.2 / 1.5 / 1.6 / 1.18）：每个待答复 hook 一条，
+   * 取代「活动态上升沿才算一次提醒」的粗粒度——粘滞期内被去抖吞掉的第二个待答复也有
+   * 事件。待答复类在该 hook 更新活动态**之后**发（下游先收活动态广播）；Stop /
+   * StopFailure 以 hook 为源；exit 不在本模块（ipc 的 markStatus 发）。ipc 侧接
+   * broadcast cwb:event:task-attention。载荷只含计数与时刻，不含任务内容（1.35）。
+   */
+  onAttention?: (e: TaskAttentionEvent) => void
   /** 时间源（测试注入；缺省 Date.now） */
   now?: () => number
 }
@@ -107,6 +137,15 @@ export interface TaskActivityHandle {
   buildSettings(taskId: string, opts?: BuildSettingsOptions): Promise<string>
   /** spawn/resume 时刻：epoch+1 + 本地合成 idle（绿）+ 重置字节钟 */
   noteSpawn(taskId: string): void
+  /**
+   * v2.3.0 世代待认领（确认单 1.1 的「恢复后再挂」路径）：把该任务的世代复位为 0，使
+   * 下一个到达的 hook 经**既有**的 canAdopt 规则被采纳——组合根仍要确认任务在跑，采纳后
+   * 异代 hook 照旧丢弃（只复位世代，不 bypass 后续校验）。用于 resume 撞上 server 侧存活
+   * 任务而被 re-attach 的场景：旧进程沿用它启动时 settings 里的世代，noteSpawn 的自增覆盖
+   * 不到它。同时清掉本段 awaiting 计数（被接回进程的下一条待答复另起一段）；不改活动态。
+   * 状态缺失=本就无世代可复位，无事可做。
+   */
+  markGenerationPending(taskId: string): void
   /** PTY onData 字节记录；awaiting 粘滞解除（宽限后的新字节→busy） */
   noteBytes(taskId: string): void
   /** 用户键入（v0.4.2 输入回显抑制信号；ipc ptyWrite 全量调用） */
@@ -220,6 +259,9 @@ export function startTaskActivityServer(opts: TaskActivityOptions): TaskActivity
     if (!st) return
     const effective = resolveInternal(st, now())
     if (published.get(taskId) === effective) return
+    // v2.3.0：活动态真正离开 awaiting（已越过同值短路）→ 本段 awaiting 计数归零，
+    // 下一段的 firstAt / seq / episodeQuestions 重新起算（确认单 1.5 / 1.6 / 1.7）
+    if (effective !== 'awaiting') resetEpisode(st)
     published.set(taskId, effective)
     opts.onActivity?.({ taskId, activity: effective })
   }
@@ -235,7 +277,8 @@ export function startTaskActivityServer(opts: TaskActivityOptions): TaskActivity
         lastByteAt: 0,
         lastUserInputAt: 0,
         busyAffirmedAt: 0,
-        backgroundWork: false
+        backgroundWork: false,
+        episode: { firstAt: 0, seq: 0, episodeQuestions: 0 }
       }
       states.set(taskId, st)
     }
@@ -334,16 +377,69 @@ export function startTaskActivityServer(opts: TaskActivityOptions): TaskActivity
     const epochRaw = query.get('e')
     if (!taskId || epochRaw === null) return null
     const epoch = Number(epochRaw)
-    const st = states.get(taskId)
-    if (!st || !Number.isInteger(epoch) || epoch !== st.epoch) return null
+    const integer = Number.isInteger(epoch)
+    let st = states.get(taskId)
+    // v2.3.0 世代认领（确认单 1.1）：重启 / 重连认领的保活任务没有本进程的 noteSpawn，
+    // hook 带的是上一进程的 epoch——状态缺失或 epoch 仍为 0、且组合根确认任务在跑时，
+    // 采纳该 epoch。以认领后第一个到达的 hook 为准（OA-13 已知限制）；只采纳正整数
+    //（生产路径 buildSettings 恒在 noteSpawn 之后，URL 的 e ≥ 1——空 / 0 的畸形 URL 不触发）。
+    // 已认领（epoch ≥ 1）后本分支不再进入：异代 hook 照旧丢弃，世代校验不受影响。
+    if ((st === undefined || st.epoch === 0) && integer && epoch > 0 && opts.canAdopt?.(taskId) === true) {
+      st = ensureState(taskId)
+      st.epoch = epoch
+    }
+    if (!st || !integer || epoch !== st.epoch) return null
     if (event === 'Stop') {
       // payload 含 background_tasks/session_crons 非空 → 记录标志（仍 idle；展示取舍见 concerns）
       const parsed = parseJsonRecord(body)
       st.backgroundWork = nonEmptyArray(parsed?.['background_tasks']) || nonEmptyArray(parsed?.['session_crons'])
     }
     setActivity(st, taskId, target, 'hook')
+    // v2.3.0：注意力事件在活动态更新之后发（下游先收活动态广播，再收注意力事件）
+    const attention = attentionEvent(st, taskId, event, body)
+    if (attention !== null) opts.onAttention?.(attention)
     opts.onHookEvent?.(taskId, event, body)
     return { taskId, event, body }
+  }
+
+  /** v2.3.0 本段 awaiting 归零 */
+  function resetEpisode(st: TaskState): void {
+    st.episode.firstAt = 0
+    st.episode.seq = 0
+    st.episode.episodeQuestions = 0
+  }
+
+  /**
+   * v2.3.0 hook → 注意力事件（null=该事件不发）。待答复类（permission / question / plan /
+   * form）累计进「本段 awaiting」；stop / stopFailure 只以本 hook 时刻构造固定载荷
+   * （seq=1、questions=0），**不写入**本段状态——归零只发生在离开 awaiting 时，写进去会
+   * 被下一段 awaiting 继承成 firstAt。
+   */
+  function attentionEvent(
+    st: TaskState,
+    taskId: string,
+    event: string,
+    body: string
+  ): TaskAttentionEvent | null {
+    const kind = attentionKindOf(event, body)
+    if (kind === null) return null
+    const at = now()
+    if (kind === 'stop' || kind === 'stopFailure') {
+      return { taskId, kind, at, firstAt: at, seq: 1, questions: 0, episodeQuestions: 0 }
+    }
+    const questions = questionsOf(body)
+    if (st.episode.firstAt === 0) st.episode.firstAt = at
+    st.episode.seq += 1
+    st.episode.episodeQuestions += questions
+    return {
+      taskId,
+      kind,
+      at,
+      firstAt: st.episode.firstAt,
+      seq: st.episode.seq,
+      questions,
+      episodeQuestions: st.episode.episodeQuestions
+    }
   }
 
   const tickTimer = setInterval(() => {
@@ -409,6 +505,12 @@ export function startTaskActivityServer(opts: TaskActivityOptions): TaskActivity
       st.lastByteAt = 0 // 重置字节钟：旧会话尾部字节不得立刻翻回 busy
       st.backgroundWork = false
       publish(taskId)
+    },
+    markGenerationPending(taskId) {
+      const st = states.get(taskId)
+      if (!st) return // 状态缺失=applyHook 的认领条件之一，已是待认领态
+      st.epoch = 0 // 下一个正整数世代的 hook 经 canAdopt 采纳（见 applyHook）
+      resetEpisode(st)
     },
     noteBytes(taskId) {
       const at = now()
@@ -492,4 +594,34 @@ function parseJsonRecord(body: string): Record<string, unknown> | undefined {
 
 function nonEmptyArray(v: unknown): boolean {
   return Array.isArray(v) && v.length > 0
+}
+
+/**
+ * v2.3.0 hook 事件 → 注意力种类（确认单 1.2；null=不发：UserPromptSubmit、未配置的
+ * SubagentStop 等）。PreToolUse 的 settings matcher 已限定 AskUserQuestion|ExitPlanMode；
+ * 远程任务的回放 body 是 `{}`（取不到 tool_name）→ 按 question。
+ */
+function attentionKindOf(event: string, body: string): AttentionKind | null {
+  switch (event) {
+    case 'PermissionRequest':
+      return 'permission'
+    case 'PreToolUse':
+      return parseJsonRecord(body)?.['tool_name'] === 'ExitPlanMode' ? 'plan' : 'question'
+    case 'Elicitation':
+      return 'form'
+    case 'Stop':
+      return 'stop'
+    case 'StopFailure':
+      return 'stopFailure'
+    default:
+      return null
+  }
+}
+
+/** v2.3.0 本载荷的问题数：tool_input.questions 是数组则取其长度，否则 1（判定在 main） */
+function questionsOf(body: string): number {
+  const toolInput = parseJsonRecord(body)?.['tool_input']
+  if (typeof toolInput !== 'object' || toolInput === null) return 1
+  const questions = (toolInput as Record<string, unknown>)['questions']
+  return Array.isArray(questions) ? questions.length : 1
 }
