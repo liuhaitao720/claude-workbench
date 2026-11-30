@@ -359,7 +359,6 @@ const S: FileKey = 'base'
 const TAB = col(S, '.tab') // .tab-close 的「×」没有自己的 color，继承 .tab
 const PANEL = back(S, '.tabbar')
 const TAB_ACTIVE = back(S, '.tab.active')
-const TAB_AWAIT = back('tabbar', '.tab.task-tab.awaiting:not(.active)') // 2026-11-30：红底只给非活动待答复 tab
 const CAP = back('tabbar', '.tab-cap')
 const INBOX = back('tabbar', '.inbox')
 const INBOX_SEL = back('tabbar', ".inbox-row[aria-selected='true']")
@@ -386,19 +385,19 @@ const PAIRS: readonly Pair[] = [
   // 任务 tab（两级标题 / 待答复）
   P('text', 'TAB 项目名（非活动）', col('tabbar', '.tab-proj'), PANEL),
   P('text', 'TAB 项目名（活动）', col('tabbar', '.tab-proj'), TAB_ACTIVE),
-  P('text', 'TAB 项目名（待答复）', col('tabbar', '.tab-proj'), TAB_AWAIT),
+  P('text', 'TAB 项目名（待答复）', col('tabbar', '.tab-proj'), PANEL), // 2026-11-30 二轮：待答复不垫红底，底=栏底
   P('text', 'TAB 任务名（非活动）', col('tabbar', '.tab-task'), PANEL),
   P('text', 'TAB 任务名（活动）', col('tabbar', '.tab.task-tab.active .tab-task'), TAB_ACTIVE),
-  P('text', 'TAB 任务名（待答复、非活动）', col('tabbar', '.tab-task'), TAB_AWAIT),
+  P('text', 'TAB 任务名（待答复、非活动）', col('tabbar', '.tab-task'), PANEL),
   P('text', 'TAB 任务名（待答复、活动）', col('tabbar', '.tab.task-tab.active .tab-task'), TAB_ACTIVE),
-  P('text', 'TAB「待答复」文字', col('tabbar', '.tab-await-label'), TAB_AWAIT),
+  P('text', 'TAB「待答复」文字', col('tabbar', '.tab-await-label'), PANEL),
   P('text', 'TAB「待答复」文字（活动）', col('tabbar', '.tab.task-tab.active .tab-await-label'), TAB_ACTIVE),
   P('decorative', 'TAB 项目与任务名的分隔「›」（aria-hidden，纯装饰）', col('tabbar', '.tab-sep2'), PANEL),
   P('decorative', 'TAB 分隔「›」（活动）', col('tabbar', '.tab-sep2'), TAB_ACTIVE),
-  P('decorative', 'TAB 分隔「›」（待答复）', col('tabbar', '.tab-sep2'), TAB_AWAIT),
+  P('decorative', 'TAB 分隔「›」（待答复）', col('tabbar', '.tab-sep2'), PANEL),
   P('icon', 'TAB 关闭「×」（图标型字形；非活动，继承 .tab）', TAB, PANEL),
   P('icon', 'TAB 关闭「×」（活动）', col(S, '.tab.active'), TAB_ACTIVE),
-  P('icon', 'TAB 关闭「×」（待答复）', TAB, TAB_AWAIT),
+  P('icon', 'TAB 关闭「×」（待答复）', TAB, PANEL),
   // 胶囊区
   P('text', 'CAP 按钮（Git / 待处理）', col('tabbar', '.tab-cap-btn'), CAP),
   P('text', 'CAP 按钮悬停', col('tabbar', '.tab-cap-btn:hover'), back('tabbar', '.tab-cap-btn:hover')),
@@ -488,7 +487,7 @@ const DOT_PAIRS: readonly Pair[] = [
   P('dot', 'DOT 待答复圆面 / 悬停行', back(S, ".status-dot[data-visual='awaiting']"), back(S, '.task-row:hover')),
   P('dot', 'DOT 待答复圆面 / 活动行', back(S, ".status-dot[data-visual='awaiting']"), back(S, '.task-row.active')),
   P('dot', 'DOT 待答复圆面 / 活动 tab', back(S, ".status-dot[data-visual='awaiting']"), TAB_ACTIVE),
-  P('dot', 'DOT 待答复圆面 / 待答复 tab', back(S, ".status-dot[data-visual='awaiting']"), TAB_AWAIT),
+  P('dot', 'DOT 待答复圆面 / 待答复 tab', back(S, ".status-dot[data-visual='awaiting']"), PANEL),
   P('dot', 'DOT 待答复圆面 / 浮层', back(S, ".status-dot[data-visual='awaiting']"), INBOX),
   P('dot', 'DOT 待答复圆面 / 选中行', back(S, ".status-dot[data-visual='awaiting']"), INBOX_SEL),
   // 感叹号是区分待答复形状的图形（圆面是它直接的底）
