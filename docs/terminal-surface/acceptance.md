@@ -1,0 +1,27 @@
+# 终端面改版 · 真机验收清单（第 2 步收口）
+
+2026-11-30 · 分支 `feature/terminal-surface` · 验证包：release/（win zip / AppImage / deb，含 W1–W4）
+
+## A. 必须在真机确认（自动化覆盖不到）
+
+1. **本机终端**：胶囊/右键/palette/Ctrl+Shift+T 四入口开本地 shell 进项目目录；$SHELL 生效
+   （Linux）／Windows 回退 PowerShell；退出后「已退出 (code)·Enter 重开」；子进程存活关闭确认列 pid。
+2. **Windows 白名单形状**（probe 开放项 A-2）：Windows 真机按 Ctrl+K / Ctrl+Tab / Ctrl+3——
+   期望「app 动作生效且 TUI 不收字节」（Linux 实测形状）；若 TUI 同时收到字节（win 基线形状），
+   记缺陷回炉（xterm customKeyEventHandler 的平台分支）。
+3. **Ctrl+Shift+T 与 Claude Code TUI 冲突实测**（确认单 1.4）：终端聚焦按 Ctrl+Shift+T——
+   期望开本机终端且 TUI 无副作用；冲突则退候选键并同步键位表/效果图/注册表。
+4. **/model 注入格式**（确认单 4.1）：浮层点选后 TUI 是否热切换成功；失败时行内 ⟳ 重启路线
+   （stop+resume）会话是否续上、模型是否生效。占用数字与 TUI 内 /context 对照（±5%）。
+5. **纯 SSH 无副作用**（6.5）：竖条/SSH 视图/palette 开纯 SSH——首行无 cd、无 server 安装弹窗；
+   上下文终端（胶囊/右键远程）首行 cd 任务目录依旧。
+6. **侧栏目录折叠**（6.1–6.4）：caret 折叠/展开、合拢计数可见、折叠态重启保留、未分组恒最后。
+7. **tab 序列与焦点**（2.4 / R-1 口径）：Ctrl+Tab 环绕含本机终端 tab；从终端切回任务终端焦点直落。
+8. **浅色主题**：上下文条/占用条/模型浮层/折叠节头双主题对比度目视（a11y 已钉数值）。
+9. **v2.3.0 既有验收项回归**：docs/release-v2.3.0.md §9 九条（本轮改动触碰 tab/胶囊/竖条/侧栏）。
+
+## B. 已知限制（登记，不阻塞）
+
+- 远程任务上下文占用显「—」（4.2，随第 3 步 cwb-server 0.3.0 发版上车）。
+- 模型窗口表内置 200k（4.4）；自由输入模型同按 200k 估算百分比。
+- TermHost 为新宿主；TerminalPanel/SshConsoleView 的 xterm 宿主迁移记插件化台账（7.2），本期不动。
