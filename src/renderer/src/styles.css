@@ -3557,7 +3557,7 @@ button {
 .git-log-chip-x:hover{color:var(--danger-text)}
 
 /* ── 第 2 步 W1 终端面（确认单 3.1 上下文条 / TermHost / 退出态 / 关闭确认）── */
-.ctxbar{flex:none;display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;background:var(--bg-panel);border-bottom:1px solid var(--border-2);font-size:12px;color:var(--text-3)}
+.ctxbar{flex:none;display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;background:var(--bg-panel);border-bottom:1px solid var(--border-2);font-size:12px;color:var(--text-2)}
 .ctxbar .path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2);font-family:var(--mono)}
 .ctx-chip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:6px;border:1px solid var(--ok-border);background:var(--ok-bg);color:var(--ok);font-size:11px;flex:none}
 .ctx-chip.off{border-color:var(--border-3);background:var(--bg-sel);color:var(--text-4)}
@@ -3569,3 +3569,12 @@ button {
 .term-dialog-overlay{position:fixed;inset:0;background:var(--overlay);display:flex;align-items:center;justify-content:center;z-index:300}
 .term-dialog-card{position:relative;width:460px;max-width:calc(100% - 32px);background:var(--bg-dialog);border:1px solid var(--border-1);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:10px}
 .term-dialog-card .mono{color:var(--text-2);font-size:12px}
+
+/* ── 第 2 步 W4 模型选择浮层与占用条（确认单 4.1/4.3/4.4）── */
+.term-model-pop{position:absolute;right:0;top:24px;z-index:240;min-width:230px;background:var(--bg-dialog);border:1px solid var(--border-3);border-radius:8px;box-shadow:var(--shadow-md);padding:4px;display:flex;flex-direction:column}
+.term-model-row{display:flex;align-items:center;gap:4px;padding-right:4px}
+.term-model-row .ctx-menu-item{flex:1}
+.occ{flex:none;width:64px;height:6px;border-radius:3px;background:var(--bg-input);border:1px solid var(--border-2);overflow:hidden}
+.occ i{display:block;height:100%;background:var(--accent)}
+.occ.hot i{background:var(--dot-busy)}
+.occ-text{flex:none;font:11px var(--mono);color:var(--text-2)}

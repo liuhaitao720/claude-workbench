@@ -384,6 +384,9 @@ const MENU_HINT_HOVER = ".ctx-menu-item:not([aria-disabled='true']):hover .ctx-m
 const PAIRS: readonly Pair[] = [
   // 任务 tab（两级标题 / 待答复）
   P('text', 'TAB 项目名（非活动）', col('tabbar', '.tab-proj'), PANEL),
+  // 第 2 步 W4：任务终端上下文条（text-2 对 panel，深浅 11.4 / 6.9）
+  P('text', 'CTXBAR cwd / shell 名（终端面）', col(S, '.ctxbar .path'), back(S, '.ctxbar')),
+  P('text', 'CTXBAR 占用文字（4.3 文字常驻）', col(S, '.occ-text'), back(S, '.ctxbar')),
   P('text', 'TAB 项目名（活动）', col('tabbar', '.tab-proj'), TAB_ACTIVE),
   P('text', 'TAB 项目名（待答复）', col('tabbar', '.tab-proj'), PANEL), // 2026-11-30 二轮：待答复不垫红底，底=栏底
   P('text', 'TAB 任务名（非活动）', col('tabbar', '.tab-task'), PANEL),

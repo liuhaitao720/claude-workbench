@@ -31,6 +31,7 @@ import type {
   TermLocalSession,
   TermLocalDataEvent,
   TermLocalExitEvent,
+  TaskUsageSnapshot,
   SshDataEvent,
   SkillInfo,
   SkillMarketEntry,
@@ -424,6 +425,9 @@ const api: CWBApi = {
     ipcRenderer.on(IpcChannels.TermLocalExit, listener)
     return () => ipcRenderer.removeListener(IpcChannels.TermLocalExit, listener)
   },
+  // ── 第 2 步 W4 上下文占用（确认单 4.2）─────────────────────────────
+  taskUsageGet: (cwd, sessionId) =>
+    ipcRenderer.invoke(IpcChannels.TaskUsageGet, cwd, sessionId) as Promise<TaskUsageSnapshot>,
   reportSmoke: (payload) => {
     void ipcRenderer.send(IpcChannels.SmokeReport, payload)
   }

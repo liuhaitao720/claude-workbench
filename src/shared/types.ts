@@ -341,6 +341,12 @@ export interface TermLocalExitEvent {
   exitCode: number
 }
 
+/** 第 2 步 W4 上下文占用快照（task-usage 通道 DTO；确认单 4.2） */
+export interface TaskUsageSnapshot {
+  tokens: number | null
+  model: string | null
+}
+
 /** 任务结束审查提示事件（main→renderer；每项目 10 分钟节流一次） */
 export interface ReviewHintEvent {
   projectId: string
@@ -1234,5 +1240,7 @@ export interface CWBApi {
   termLocalList(): Promise<TermLocalSession[]>
   onTermLocalData(cb: (e: TermLocalDataEvent) => void): Unsubscribe
   onTermLocalExit(cb: (e: TermLocalExitEvent) => void): Unsubscribe
+  /** 第 2 步 W4：本机任务上下文占用（尾读会话 jsonl；确认单 4.2） */
+  taskUsageGet(cwd: string, sessionId: string): Promise<TaskUsageSnapshot>
   reportSmoke(payload: string): void
 }

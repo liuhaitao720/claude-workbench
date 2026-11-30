@@ -567,6 +567,7 @@ export function installCwbMock(
       termLocalExitCallbacks.push(cb)
       return () => {}
     }),
+    taskUsageGet: vi.fn(async () => ({ tokens: null, model: null })),
     reportSmoke: vi.fn()
   }
 

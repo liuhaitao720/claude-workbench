@@ -124,7 +124,9 @@ const HANDLE = {
   // ── 第 2 步 W1 本机终端（确认单 2.1/2.2/2.6；term.local 命名空间，design-r1）──
   TermLocalOpen: 'cwb:term-local:open',
   TermLocalClose: 'cwb:term-local:close',
-  TermLocalList: 'cwb:term-local:list'
+  TermLocalList: 'cwb:term-local:list',
+  /** 第 2 步 W4：本机任务上下文占用（尾读会话 jsonl usage；确认单 4.2） */
+  TaskUsageGet: 'cwb:task-usage:get'
 } as const
 
 const SEND = {

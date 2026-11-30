@@ -13,6 +13,7 @@ import { SidebarMenu } from './SidebarMenu'
 import { GitFrame } from './GitPanel'
 import { SshConsoleView } from './SshConsoleView'
 import { LocalTerminal } from './LocalTerminal'
+import { TaskTermStrip } from './TaskTermStrip'
 import type { EffectiveTheme } from '../theme'
 import { connectionStateOfTask, isTaskInputFrozen, subscribeTaskData, useAppStore } from '../store'
 import { useI18n } from '../i18n'
@@ -800,8 +801,14 @@ export function TerminalPanel() {
   const taskFrontHidden =
     (reviewActive && reviewState !== null) || (gitActive && gitPanel !== null) || sshActive || activeTermLocalId !== null
 
+  // 第 2 步 W4（确认单 3.1 任务面 / 4.1–4.4）：任务终端上下文条（cwd + 模型 + 占用）
+  const activeTask = tasks.find((t) => t.id === activeTaskId)
+  const activeTaskRemote =
+    activeTask !== undefined && projects.find((p) => p.id === activeTask.projectId)?.connectionId !== undefined
+
   return (
     <div className="terminal-panel">
+      {!taskFrontHidden && activeTask !== undefined && <TaskTermStrip task={activeTask} remote={activeTaskRemote} />}
       {/* v2.0.2 审查前台 / v2.1.0 SSH 前台 / v2.2.5 Git 前台：终端常驻但隐藏（不卸载）。
           v2.1.2：sshActive 即隐藏（含 cid=null 的 SSH 视图空态） */}
       <div

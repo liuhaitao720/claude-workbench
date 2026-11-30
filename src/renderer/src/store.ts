@@ -23,7 +23,8 @@ import type {
   SshClosedEvent,
   SshDataEvent,
   TaskActivityEvent,
-  TaskRecord
+  TaskRecord,
+  TaskUsageSnapshot
 } from '../../shared/types'
 import {
   applyDomTheme,
@@ -733,6 +734,13 @@ interface AppState {
     taskId: string,
     opts: { providerId?: string; model?: string; modelMode?: 'auto' | '' }
   ) => Promise<void>
+  /** 第 2 步 W4（确认单 4.2）：taskId → 上下文占用快照（前台任务 2s 轮询回写） */
+  usageByTask: Record<string, TaskUsageSnapshot>
+  fetchTaskUsage: (taskId: string) => Promise<void>
+  /** 4.1 主路线：PTY 注入 /model 热切换 */
+  switchTaskModelInject: (taskId: string, model: string) => void
+  /** 4.1 兜底路线：元数据改模型 + 停止 + resume 重启（v1.4 既有机制） */
+  switchTaskModelRestart: (taskId: string, model: string) => Promise<void>
 
   /** v1.4 模型服务档案（启动 loadAll 拉取；任务行徽标/新建选择/编辑弹窗共用） */
   providers: ProviderRegistryState
@@ -1893,6 +1901,26 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
+  // ── 第 2 步 W4 模型与上下文占用（确认单 4.1–4.4）──────────────────────
+  fetchTaskUsage: async (taskId) => {
+    const t = get().tasks.find((x) => x.id === taskId)
+    if (t === undefined || t.sessionId === undefined || t.sessionId === '') return
+    try {
+      const snap = await window.cwb.taskUsageGet(t.cwd, t.sessionId)
+      set((s) => ({ usageByTask: { ...s.usageByTask, [taskId]: snap } }))
+    } catch {
+      /* 读失败保留旧值（占用条不闪） */
+    }
+  },
+  switchTaskModelInject: (taskId, model) => {
+    window.cwb.ptyWrite(taskId, `/model ${model}\r`)
+  },
+  switchTaskModelRestart: async (taskId, model) => {
+    await get().setTaskProviderFlow(taskId, { model })
+    await get().stopTaskFlow(taskId)
+    get().openTaskAutoResume(taskId)
+  },
+
   providers: { providers: [] },
   connections: [],
   connectionStates: {},
@@ -1922,6 +1950,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   sshOpenCids: [],
   termLocals: [],
   activeTermLocalId: null,
+  usageByTask: {},
   sshDeadCids: [],
   sshBootVeiling: [],
   sshBootOkCids: [],

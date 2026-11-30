@@ -93,6 +93,7 @@ import { createLocalProxy, type LocalProxyHandle } from './local-proxy'
 import { mainLanguage, setMainLanguage } from './language'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
 import { TermLocalManager, type TermLocalSession } from './term-local'
+import { readUsageSnapshot, sessionFileFor } from './claude-usage'
 import type { PtyBackend } from './pty-backend'
 import { RemotePtyHub } from './remote-pty'
 import {
@@ -2344,6 +2345,14 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     if (typeof id === 'string') ctx.termLocal.close(id)
   })
   ipcMain.handle(IpcChannels.TermLocalList, (): TermLocalSession[] => ctx.termLocal.list())
+
+  // ── 第 2 步 W4 上下文占用（确认单 4.2：本机 jsonl 尾读；远程随第 3 步发版）──
+  ipcMain.handle(IpcChannels.TaskUsageGet, (_e, cwd: unknown, sessionId: unknown) => {
+    if (typeof cwd !== 'string' || typeof sessionId !== 'string' || sessionId === '') {
+      return { tokens: null, model: null }
+    }
+    return readUsageSnapshot(sessionFileFor(cwd, sessionId))
+  })
 
   // v0.9 S13 会话导入（addProject 已自动调用；此为项目菜单手动触发/重扫入口）
   ipcMain.handle(IpcChannels.TasksImportFromSessions, (_e, projectId: string) =>
