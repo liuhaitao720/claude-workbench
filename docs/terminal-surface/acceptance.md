@@ -9,8 +9,9 @@
 2. **Windows 白名单形状**（probe 开放项 A-2）：Windows 真机按 Ctrl+K / Ctrl+Tab / Ctrl+3——
    期望「app 动作生效且 TUI 不收字节」（Linux 实测形状）；若 TUI 同时收到字节（win 基线形状），
    记缺陷回炉（xterm customKeyEventHandler 的平台分支）。
-3. **Ctrl+Shift+T 与 Claude Code TUI 冲突实测**（确认单 1.4）：终端聚焦按 Ctrl+Shift+T——
-   期望开本机终端且 TUI 无副作用；冲突则退候选键并同步键位表/效果图/注册表。
+3. **Ctrl+Shift+T 实测**（确认单 1.4）：页面焦点（终端未聚焦）按 Ctrl+Shift+T 开本机终端；
+   终端聚焦时不生效（页面级键，与 Ctrl+Shift+D 同先例）。冲突实测=TUI 自身是否占用 Ctrl+Shift+T
+   （占用则未来白名单化须退候选键）；若要终端聚焦也可用，须先 probe 再升白名单（scope both）。
 4. **/model 注入格式**（确认单 4.1）：浮层点选后 TUI 是否热切换成功；失败时行内 ⟳ 重启路线
    （stop+resume）会话是否续上、模型是否生效。占用数字与 TUI 内 /context 对照（±5%）。
 5. **纯 SSH 无副作用**（6.5）：竖条/SSH 视图/palette 开纯 SSH——首行无 cd、无 server 安装弹窗；
