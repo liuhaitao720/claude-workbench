@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SSH Workbench · 终端面改版 · 设计效果图 v1（确认单 v2.0 配套）</title>
+<title>SSH Workbench · 终端面改版 · 设计效果图 v2（确认单 v2.1 配套）</title>
 <!--
   设计效果图（自包含，无外部资源；示例数据均为占位，不含真实主机/账号/路径）。
   令牌逐值取自 src/renderer/src/styles.css（dark 为应用默认；[data-theme='light'] 同源）。
@@ -95,6 +95,13 @@ kbd{font:11px/1 var(--mono);padding:2px 5px;border-radius:4px;border:1px solid v
 .sb-list{list-style:none;margin:0;padding:6px;flex:1;min-height:0;overflow:hidden}
 .sb-row{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:6px;cursor:pointer}
 .sb-row:hover{background:var(--bg-hover)}
+.grp{margin:2px 0}
+.grp-head{display:flex;align-items:center;gap:5px;width:100%;padding:3px 6px;border:none;border-radius:6px;background:none;color:var(--text-4);font-size:11px;cursor:pointer;text-align:left}
+.grp-head:hover{background:var(--bg-hover);color:var(--text-2)}
+.grp-head .caret{flex:none;width:14px;text-align:center;font-size:10px}
+.grp-head .gn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;letter-spacing:.3px;font-weight:500}
+.grp-head .n{flex:none;color:var(--text-4);font-size:10px;font-variant-numeric:tabular-nums}
+.grp-list{list-style:none;margin:0 0 2px 14px;padding-left:8px;border-left:1px solid var(--border-soft)}
 .sb-row.on{background:var(--bg-sel);box-shadow:inset 2px 0 0 var(--accent)}
 .sb-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-1)}
 .conn-pill{display:inline-block;padding:0 6px;border-radius:8px;font-size:10px;line-height:15px;border:1px solid transparent;color:var(--ok);background:var(--ok-bg);border-color:var(--ok-border)}
@@ -140,22 +147,8 @@ kbd{font:11px/1 var(--mono);padding:2px 5px;border-radius:4px;border:1px solid v
 .occ i{display:block;height:100%;background:var(--accent)}
 .occ.hot i{background:var(--dot-busy)}
 .occ-text{flex:none;font:11px var(--mono);color:var(--text-3)}
-/* 目录树（6.x） */
+/* 终端面 */
 .sshpage{flex:1;min-height:0;display:flex}
-.mtree{flex:none;width:250px;min-width:180px;display:flex;flex-direction:column;min-height:0;background:var(--bg-panel);border-right:1px solid var(--border-1)}
-.mtree-tools{flex:none;display:flex;align-items:center;gap:2px;padding:4px 6px;border-bottom:1px solid var(--border-2);color:var(--text-3)}
-.mtree-tools .sp{flex:1}
-.mtree-list{flex:1;min-height:0;overflow:auto;list-style:none;margin:0;padding:4px;font:12px/1.5 var(--mono)}
-.tr{display:flex;align-items:center;gap:5px;padding:2px 4px;border-radius:5px;cursor:pointer;white-space:nowrap}
-.tr:hover{background:var(--bg-hover)}
-.tr.sel{background:var(--bg-sel);color:var(--text-max)}
-.tr .caret{flex:none;width:14px;text-align:center;color:var(--text-4);font-size:10px}
-.tr .nm{overflow:hidden;text-overflow:ellipsis}
-.tr .sz{margin-left:auto;color:var(--text-4);font-size:11px}
-.tr.err{color:var(--danger-text)}
-.tr-err{display:flex;align-items:center;gap:6px;padding:2px 4px 2px 23px;color:var(--danger-text);font-size:11px}
-.splitv{flex:none;width:4px;cursor:col-resize;background:transparent}
-.splitv:hover{background:var(--bg-sel)}
 .term{flex:1;min-width:0;min-height:0;padding:8px 10px;overflow:hidden;background:var(--bg-input);color:#d7d7db;font:13px/1.45 var(--mono);white-space:pre;cursor:text;display:flex;flex-direction:column}
 .term.frozen{opacity:.55;cursor:default}
 .tline{min-height:19px;white-space:pre;overflow:hidden}
@@ -212,7 +205,7 @@ kbd{font:11px/1 var(--mono);padding:2px 5px;border-radius:4px;border:1px solid v
 
 <header class="doc-head">
   <h1>SSH Workbench · 终端面改版</h1>
-  <span class="sub">效果图 v1 · 2026-11-30 · 配套《需求确认单_终端面改版.md》v2.0 · 示例数据均为占位</span>
+  <span class="sub">效果图 v2 · 2026-11-30 · 配套《需求确认单_终端面改版.md》v2.1 · 示例数据均为占位</span>
   <nav class="doc-tabs" id="docTabs"></nav>
   <div class="doc-tools">
     <label><input type="checkbox" id="tglCo" checked> 标注编号</label>
@@ -239,13 +232,13 @@ const ITEMS={
   model:{id:'4.1',t:'模型切换：/model 注入为主、--resume 重启兜底'},
   occ:{id:'4.3',t:'占用条：百分比 + token 文字常驻，80% 变色不变义'},
   pick:{id:'4.4',t:'模型候选：内置表 + 自由输入兜底'},
-  layout:{id:'6.1',t:'纯 SSH 页 = 左目录树（懒加载可折叠）+ 右 shell，拖宽记忆'},
-  lazy:{id:'6.2',t:'按目录懒加载 + 展开态/cwd 记忆；上下文页树初始定位任务目录'},
-  acts:{id:'6.3',t:'上传/下载/重命名/删除/压缩/复制路径全迁树行右键与工具栏'},
+  grp:{id:'6.1',t:'侧栏分组（目录）节头 caret 折叠，交互同项目树'},
+  grpmem:{id:'6.2',t:'折叠态持久记忆（重启保留）'},
+  grphdr:{id:'6.3',t:'节头 = 组名 + 连接数·在线数，合拢仍可见'},
+  ungrp:{id:'6.4',t:'「未分组」节保留、可折叠、恒排最后'},
   noside:{id:'6.5',t:'纯 SSH 无副作用：不 cd、不触发服务端安装、不写任务上下文'},
-  treeerr:{id:'6.6',t:'目录树按行内联错误 + 重试；离线冻结 + 重连'},
   states:{id:'3.2',t:'状态矩阵全带文字与动作'},
-  crumb:{id:'6.4',t:'被取代的面包屑列表面板（改前样张，本期退役）'}
+  crumb:{id:'6.6',t:'远程文件面板（面包屑列表）保持现状'}
 };
 const ORDER=Object.keys(ITEMS);
 const I=(id,cls)=>`<svg class="i${cls?' '+cls:''}" aria-hidden="true"><use href="#${id}"/></svg>`;
@@ -264,12 +257,17 @@ function capsule(o){o=o||{};return `<div class="tab-cap">
 </div>`;}
 function tabs(active){const t=(n,cls,proj)=>`<div class="tabx${cls}">${proj?`<span class="tab-proj">${proj}</span><span class="tab-sep2">›</span>`:''}<span class="tab-task">${n}</span><button class="tab-close">×</button></div>`;
  return `<div class="tabbar"><div class="tabs-scroll">${t('登录页改造','','claude-workbench')}${t('VM-Dev',' ssh active'===active?' active':'')}${t('核对接口','','docs')}</div>${capsule({termOn:active==='term'})}</div>`;}
-function rail(ghost){return `<div class="rail-stack"><button class="files-rail-toggle"${an('rail')}>SSH 终端</button>${ghost?`<span class="rail-ghost"${an('railghost')}>Git（移除）</span>`:''}</div>`;}
-function sidebarSsh(){return `<aside class="sidebar"><div class="sb-head"><h1 class="sb-title">SSH Workbench</h1><span class="version-text">v2.4.0</span><button class="btn-icon">${I('i-server')}</button></div>
+function rail(mode){return `<div class="rail-stack"><button class="files-rail-toggle"${an('rail')}>SSH 终端</button>${mode==='ghost'?`<span class="rail-ghost"${an('railghost')}>Git（移除）</span>`:mode==='before'?`<button class="files-rail-toggle">Git</button>`:''}</div>`;}
+function sidebarSsh(flat){return `<aside class="sidebar"><div class="sb-head"><h1 class="sb-title">SSH Workbench</h1><span class="version-text">v2.4.0</span><button class="btn-icon">${I('i-server')}</button></div>
 <ul class="sb-list">
+<li class="grp"><button class="grp-head"${an('grp')}>${flat?'':`<span class="caret">▾</span>`}<span class="gn"${an('grphdr')}>prod</span><span class="n">2·1</span></button>
+<ul class="grp-list">
 <li class="sb-row on"${an('entries')}><span class="sb-name">VM-Dev</span><span class="conn-pill">已连接</span><button class="row-more" title="打开终端 / 编辑 / 删除">⋯</button></li>
 <li class="sb-row"><span class="sb-name">跳板机-测试</span><span class="conn-pill off">离线</span></li>
-<li class="sb-row"><span class="sb-name">备份机</span><span class="conn-pill off">离线</span></li>
+</ul></li>
+<li class="grp"><button class="grp-head"${an('grpmem')}>${flat?'':`<span class="caret">▸</span>`}<span class="gn">test</span><span class="n">1·0</span></button>${flat?'<ul class="grp-list"><li class="sb-row"><span class="sb-name">跳板机-测试</span><span class="conn-pill off">离线</span></li></ul>':''}</li>
+<li class="grp"><button class="grp-head"${an('ungrp')}>${flat?'':`<span class="caret">▾</span>`}<span class="gn">未分组</span><span class="n">1·0</span></button>
+<ul class="grp-list"><li class="sb-row"><span class="sb-name">备份机</span><span class="conn-pill off">离线</span></li></ul></li>
 </ul></aside>`;}
 function sidebarProj(){return `<aside class="sidebar"><div class="sb-head"><h1 class="sb-title">SSH Workbench</h1><span class="version-text">v2.4.0</span><button class="btn-icon">⚙</button></div>
 <ul class="sb-list">
@@ -277,30 +275,19 @@ function sidebarProj(){return `<aside class="sidebar"><div class="sb-head"><h1 c
 <li class="sb-row"><span class="sb-name">docs</span></li>
 <li class="sb-row"><span class="sb-name">VM-Dev / infra-tf</span><span class="conn-pill">已连接</span></li>
 </ul></aside>`;}
-function tree(o){o=o||{};return `<div class="mtree"${an('layout')}><div class="mtree-tools">
-<button class="btn-icon" title="上传文件">${I('i-up','sm')}</button><button class="btn-icon" title="新建目录">${I('i-plus','sm')}</button><button class="btn-icon" title="刷新">${I('i-refresh','sm')}</button><button class="btn-icon" title="压缩选中">${I('i-zip','sm')}</button><span class="sp"></span><span class="mono" style="font-size:11px">/srv</span></div>
-<ul class="mtree-list">
-<li class="tr"${an('lazy')}><span class="caret">▸</span>${I('i-folder','sm')}<span class="nm">home</span></li>
-<li class="tr sel"><span class="caret">▾</span>${I('i-folder','sm')}<span class="nm">srv</span></li>
-<li class="tr"><span class="caret">▸</span>${I('i-folder','sm')}<span class="nm">api</span><span class="sz">12</span></li>
-<li class="tr"><span class="caret">▸</span>${I('i-folder','sm')}<span class="nm">web</span><span class="sz">8</span></li>
-<li class="tr">${I('i-copy','sm')}<span class="nm">deploy.md</span><span class="sz">4.2K</span></li>
-<li class="tr err"${an('treeerr')}><span class="caret">▸</span>${I('i-folder','sm')}<span class="nm">sealed</span></li>
-<li class="tr-err">permission denied <button class="btn small">重试</button></li>
-</ul></div><div class="splitv"></div>`;}
 function ctxbarSsh(o){o=o||{};return `<div class="ctxbar"${an('ctxbar')}>${I('i-server','sm')}<span class="mono">VM-Dev</span><span class="path">${o.cwd||'~'}</span>
 <span class="ctx-chip${o.off?' off':''}">${o.off?'离线':'已连接'}</span>${o.off?'<button class="ctx-btn">重连</button>':''}
-<span class="model-strip"${an('model')}><button class="model-btn">${I('i-cpu','sm')}示例模型 ${I('i-down','sm')}</button><span class="occ${o.hot?' hot':''}"${an('occ')}><i style="width:${o.pct||62}%"></i></span><span class="occ-text">${o.pct||62}% · 124k/200k</span></span>
-<button class="ctx-btn"${an('layout')}>${I('i-tree','sm')}${o.treeOff?'展开':'收合'}</button></div>`;}
+<span class="model-strip"${an('model')}><button class="model-btn">${I('i-cpu','sm')}示例模型 ${I('i-down','sm')}</button><span class="occ${o.hot?' hot':''}"${an('occ')}><i style="width:${o.pct||62}%"></i></span><span class="occ-text">${o.pct||62}% · 124k/200k</span></span></div>`;}
+function crumbPanel(anchor){return `<div class="crumb-panel"${anchor?` data-anchor="${anchor}"`:''}><div class="crumb">/~ ${I('i-refresh','sm')}</div><ul class="crumb-list"><li>${I('i-folder','sm')} srv</li><li>${I('i-folder','sm')} home</li><li>${I('i-copy','sm')} notes.md</li></ul></div>`;}
 function ctxbarLocal(){return `<div class="ctxbar"${an('ctxbar')}>${I('i-terminal','sm')}<span class="mono" ${''}>bash</span><span class="path" data-anchor="cwd">…/work/claude-workbench</span>
 <span class="model-strip"${an('model')}><button class="model-btn">${I('i-cpu','sm')}示例模型 ${I('i-down','sm')}</button><span class="occ"${an('occ')}><i style="width:31%"></i></span><span class="occ-text">31% · 62k/200k</span></span></div>`;}
 function shellPure(){return `<div class="term">${tl('','<span class="t-blu">dev@vm</span>:<span class="t-ylw">~</span>$ ')+`<span class="tcaret"></span>`}<div class="tflex"></div>${tl('t-dim','（ssh2 直连 shell：无 cd 注入、无服务端安装、无任务上下文写入')}${an?'':''}</div>`;}
 function shellCtx(){return `<div class="term">${tl('t-dim','# 上下文终端：首行 cd 注入（任务目录）')}${tl('','<span class="t-blu">dev@vm</span>:<span class="t-ylw">/srv/api</span>$ ')+`<span class="tcaret"></span>`}<div class="tflex"></div></div>`;}
 function shellLocal(){return `<div class="term"${an('shellname')}>${tl('','liuhait1@box:…/claude-workbench$ ')+`<span class="tcaret"></span>`}<div class="tflex"></div>${tl('t-dim','（$SHELL 直 spawn；回退 bash -l / Windows 回退 PowerShell）')}</div>`;}
-function winPure(o){o=o||{};return `<div class="win${o.small?' small':''}">${o.sb||sidebarSsh()}<div class="main-area">${tabs(o.tab)}<div class="work" style="flex-direction:column">${ctxbarSsh(o)}<div class="sshpage">${o.treeOff?'':tree(o)}<div class="term${o.off?' frozen':''}">${o.off?tl('t-dim','连接已断开——shell 与目录树冻结；重连后恢复（3.2）')+tl('','')+`<div class="tflex"></div>`:shellPure()}</div></div></div>${o.overlay||''}</div>${rail(o.ghost)}${o.after||''}`;}
-function winLocal(o){o=o||{};return `<div class="win${o.small?' small':''}">${sidebarProj()}<div class="main-area">${tabs('term')}<div class="work" style="flex-direction:column">${ctxbarLocal()}<div class="sshpage">${shellLocal()}</div></div>${o.overlay||''}</div>${rail(true)}`;}
-function winCtx(o){o=o||{};return `<div class="win${o.small?' small':''}">${sidebarProj()}<div class="main-area">${tabs('term')}<div class="work" style="flex-direction:column">${ctxbarSsh({cwd:'/srv/api（任务目录）'})}<div class="sshpage">${tree(o)}<div class="term">${shellCtx()}</div></div></div>${o.overlay||''}</div>${rail(true)}`;}
-function winBefore(){return `<div class="win small">${sidebarSsh()}<div class="main-area">${tabs()}<div class="work"><div class="term">${tl('','<span class="t-blu">dev@vm</span>:<span class="t-ylw">~</span>$ ')+`<span class="tcaret"></span>`}<div class="tflex"></div></div><div class="crumb-panel"${an('crumb')}><div class="crumb">/~ ${I('i-refresh','sm')}</div><ul class="crumb-list"><li>${I('i-folder','sm')} srv</li><li>${I('i-folder','sm')} home</li><li>${I('i-copy','sm')} notes.md</li><li style="color:var(--text-4)">（平铺列表：双击进目录，无按目录折叠）</li></ul></div></div></div>${rail(true).replace('Git（移除）','Git')}</div>`;}
+function winPure(o){o=o||{};return `<div class="win${o.small?' small':''}">${o.sb||sidebarSsh(o.flat)}<div class="main-area">${tabs(o.tab)}<div class="work" style="flex-direction:column">${ctxbarSsh(o)}<div class="work" style="flex:1;min-height:0"><div class="term${o.off?' frozen':''}">${o.off?tl('t-dim','连接已断开——shell 与文件面板冻结；重连后恢复（3.2）')+tl('','')+`<div class="tflex"></div>`:shellPure()}</div>${o.panelOff?'':crumbPanel(o.crumbAnchor?'crumb':'')}</div></div>${o.overlay||''}</div>${rail(o.ghost?'ghost':'')}${o.after||''}`;}
+function winLocal(o){o=o||{};return `<div class="win${o.small?' small':''}">${sidebarProj()}<div class="main-area">${tabs('term')}<div class="work" style="flex-direction:column">${ctxbarLocal()}<div class="sshpage">${shellLocal()}</div></div>${o.overlay||''}</div>${rail()}`;}
+function winCtx(o){o=o||{};return `<div class="win${o.small?' small':''}">${sidebarProj()}<div class="main-area">${tabs('term')}<div class="work" style="flex-direction:column">${ctxbarSsh({cwd:'/srv/api（任务目录）'})}<div class="work" style="flex:1;min-height:0"><div class="term">${shellCtx()}</div>${crumbPanel('')}</div></div>${o.overlay||''}</div>${rail()}`;}
+function winBefore(){return `<div class="win small">${sidebarSsh(true)}<div class="main-area">${tabs()}<div class="work"><div class="term">${tl('','<span class="t-blu">dev@vm</span>:<span class="t-ylw">~</span>$ ')+`<span class="tcaret"></span>`}<div class="tflex"></div></div>${crumbPanel('')}</div></div>${rail('before')}</div>`;}
 function modelPick(){return `<div class="pop" style="right:120px;top:64px" role="dialog" aria-label="选择模型"${an('pick')}>
 <div class="pop-head">${I('i-cpu','sm')}切换模型</div>
 <ul class="pop-list"><li class="pop-row sel">${I('i-cpu','sm')}示例模型 A<span class="hint">当前</span></li><li class="pop-row">${I('i-cpu','sm')}示例模型 B</li><li class="pop-row">${I('i-pencil','sm')}自由输入模型名…</li></ul>
@@ -308,14 +295,6 @@ function modelPick(){return `<div class="pop" style="right:120px;top:64px" role=
 function closeConfirm(){return `<div class="modal" role="dialog" aria-label="关闭确认"${an('closecf')}>
 <div class="modal-h">关闭终端？</div><div class="modal-b">该终端内仍有 <b>2</b> 个存活子进程（node、make）。关闭将终止它们。</div>
 <div class="modal-f"><button class="btn">取消</button><button class="btn primary">关闭并终止进程</button></div></div>`;}
-function treeMenu(){return `<div class="ctx-menu" style="left:330px;top:150px" role="menu"${an('acts')}>
-<button class="ctx-menu-item">${I('i-up','sm')}上传到此处</button>
-<button class="ctx-menu-item">${I('i-down','sm')}下载</button>
-<button class="ctx-menu-item">${I('i-pencil','sm')}重命名</button>
-<button class="ctx-menu-item">${I('i-zip','sm')}压缩</button>
-<button class="ctx-menu-item">${I('i-copy','sm')}复制路径</button>
-<div class="ctx-sep"></div>
-<button class="ctx-menu-item danger">${I('i-trash','sm')}删除</button></div>`;}
 function palRows(){return `<div class="pop" style="left:50%;top:90px;width:520px;transform:translateX(-50%)" role="dialog" aria-label="命令面板"${an('pal')}>
 <div class="pop-head">${I('i-terminal','sm')}命令面板<span class="muted" style="margin:0 0 0 auto">终端</span></div>
 <ul class="pop-list">
@@ -328,30 +307,30 @@ function palRows(){return `<div class="pop" style="left:50%;top:90px;width:520px
 /* ===== 页面 ===== */
 const PAGES=[
  {id:'p1',title:'1 改前 / 改后总览',html:()=>{A={};
-  const before=`<figure class="fig"><figcaption>改前 · v2.3.0 现状<small>竖条 SSH+Git 双按钮；远程文件=右侧面包屑平铺列表（无按目录折叠）</small></figcaption><div class="fit"><div class="stage framed">${winBefore()}</div></div></figure>`;
-  A={rail:'rail',railghost:'railghost',capterm:'capterm',layout:'layout',noside:'noside'};
-  return before+`<figure class="fig"><figcaption>改后 · 终端面改版目标<small>竖条仅纯 SSH；胶囊加终端按钮；纯 SSH 页=左目录树+右 shell</small></figcaption>
-  <div class="fit"><div class="stage framed">${winPure({ghost:true})}</div></div>
+  const before=`<figure class="fig"><figcaption>改前 · v2.3.0 现状<small>竖条 SSH+Git 双按钮；侧栏按目录分节但节不可折叠</small></figcaption><div class="fit"><div class="stage framed">${winBefore()}</div></div></figure>`;
+  A={rail:'rail',railghost:'railghost',capterm:'capterm',grp:'grp',noside:'noside',crumb:'crumb'};
+  return before+`<figure class="fig"><figcaption>改后 · 终端面改版目标<small>竖条仅纯 SSH；胶囊加终端按钮；侧栏分组（目录）可折叠；文件面板保持现状</small></figcaption>
+  <div class="fit"><div class="stage framed">${winPure({ghost:true,crumbAnchor:true})}</div></div>
   <div class="notes"><ul>
    <li><b>竖条 Git 按钮本期移除</b>（1.1）：Git 常驻入口 = 胶囊 + Ctrl+Shift+D + 命令面板 + tab；竖条整体移除仍留壳层改版（3.21）。</li>
    <li><b>纯 SSH 无副作用</b>（6.5）：竖条/SSH 视图/面板入口 = 不 cd、不触发 cwb-server 安装、不写任务上下文；上下文终端（胶囊/右键远程）保留首行 cd。</li>
-   <li>目录树取代面包屑列表面板（6.1/6.4）：上传/拖拽/下载/重命名/删除/压缩/复制路径全迁树行与工具栏（6.3）。</li>
+   <li><b>侧栏分组（目录）折叠</b>（6.1–6.4）：节头 caret 折叠（同项目树交互）、折叠态记忆、节头=组名+连接数·在线数、「未分组」恒排最后；远程文件面板保持现状（6.6）。</li>
    <li>插件缝（7.1/7.2，非视觉）：本机终端/SSH 终端/Git 工作台三 provider；SSH 终端与 Git 工作台=未来独立插件预留。</li>
   </ul></div></figure>`;}},
- {id:'p2',title:'2 纯 SSH 终端页',html:()=>{A={ctxbar:'ctxbar',lazy:'lazy',treeerr:'treeerr',model:'model',occ:'occ',layout:'layout'};
-  return `<figure class="fig"><figcaption>纯 SSH 终端页（每连接一 tab）<small>左目录树懒加载可折叠 + 右 shell；上下文条含连接态/重连/树开合/模型与占用</small></figcaption>
-  <div class="fit"><div class="stage framed">${winPure({})}</div></div>
+ {id:'p2',title:'2 SSH 侧栏目录折叠',html:()=>{A={grp:'grp',grpmem:'grpmem',grphdr:'grphdr',ungrp:'ungrp',crumb:'crumb',ctxbar:'ctxbar',model:'model',occ:'occ'};
+  return `<figure class="fig"><figcaption>侧栏分组（目录）折叠<small>节头 caret 折叠（同项目树）；test 组示合拢态；折叠态持久记忆</small></figcaption>
+  <div class="fit"><div class="stage framed">${winPure({crumbAnchor:true})}</div></div>
   <div class="notes"><ul>
-   <li>目录树按目录懒加载、展开态与 cwd 每连接记忆（6.2）；行内联错误 + 重试（6.6）；连接离线=树与 shell 同冻结、重连按钮（3.2）。</li>
-   <li>模型切换与占用条挂上下文条右侧（4.1/4.3）：百分比 + token 文字常驻，80% 变 warn 色但文字不变义；远程任务占用本期显示「—」（4.2，随第 3 步发版）。</li>
-   <li>分隔条拖宽、树开合记忆（6.1）；窄窗口树收合后上下文条按钮变「展开」。</li>
+   <li>分组字段复用既有 ConnectionRecord.group（v2.1.6 目录管理）；本期只加折叠交互与记忆（6.1/6.2），连接逻辑零改动。</li>
+   <li>节头 = 组名 +「连接数·在线数」，合拢仍可见（6.3）；「未分组」可折叠、恒排最后（6.4）。</li>
+   <li>远程文件面板（面包屑列表）保持现状：不退役、不改树、操作集不变（6.6）。</li>
   </ul></div></figure>
-  <figure class="fig"><figcaption>离线态<small>冻结帧 + 重连（3.2 状态矩阵）</small></figcaption>
+  <figure class="fig"><figcaption>纯 SSH 终端 + 离线态<small>ssh2 直连 shell；离线=冻结帧+重连（3.2）</small></figcaption>
   <div class="fit"><div class="stage framed">${winPure({off:true,small:true})}</div></div></figure>`;}},
- {id:'p3',title:'3 上下文与本机终端',html:()=>{A={cwd:'cwd',shellname:'shellname',model:'model',pick:'pick',closecf:'closecf',lazy:'lazy'};
-  return `<figure class="fig"><figcaption>上下文 SSH 终端（胶囊 / 右键远程任务）<small>同表面：上下文条=连接+任务目录；首行 cd 注入；树初始定位任务目录（一次性）</small></figcaption>
+ {id:'p3',title:'3 上下文与本机终端',html:()=>{A={cwd:'cwd',shellname:'shellname',model:'model',pick:'pick',closecf:'closecf'};
+  return `<figure class="fig"><figcaption>上下文 SSH 终端（胶囊 / 右键远程任务）<small>同表面：上下文条=连接+任务目录；首行 cd 注入；文件面板现状</small></figcaption>
   <div class="fit"><div class="stage framed">${winCtx({})}</div></div></figure>
-  <figure class="fig"><figcaption>本机终端<small>$SHELL 直 spawn 进项目目录；无目录树</small></figcaption>
+  <figure class="fig"><figcaption>本机终端<small>$SHELL 直 spawn 进项目目录</small></figcaption>
   <div class="fit"><div class="stage framed">${winLocal({small:true,overlay:modelPick()})}</div></div>
   <div class="notes"><ul>
    <li>模型候选 = 内置已知表 + 自由输入兜底（4.4）；热切换失败回退 --resume 重启（4.1）。</li>
@@ -359,23 +338,21 @@ const PAGES=[
   </ul></div></figure>
   <figure class="fig"><figcaption>关闭确认样张</figcaption>
   <div class="fit"><div class="stage framed">${winLocal({small:true,overlay:closeConfirm()})}</div></div></figure>`;}},
- {id:'p4',title:'4 入口与菜单',html:()=>{A={entries:'entries',pal:'pal',key:'key',acts:'acts',capterm:'capterm'};
+ {id:'p4',title:'4 入口与菜单',html:()=>{A={entries:'entries',pal:'pal',key:'key',capterm:'capterm'};
   return `<figure class="fig"><figcaption>入口集<small>纯 SSH 四入口同语义；胶囊终端按前台解析</small></figcaption>
   <div class="samples" style="display:flex;gap:22px;flex-wrap:wrap">
    <div><h4 style="margin:0 0 6px;font-size:12px;color:#9a9ca6">胶囊区（Git 之后加终端）</h4><div class="stage framed" style="padding:14px 120px 16px 16px">${capsule({termOn:true})}</div></div>
-   <div><h4 style="margin:0 0 6px;font-size:12px;color:#9a9ca6">竖条（仅 SSH；Git 移除）</h4><div class="stage framed" style="padding:14px 120px 16px 16px">${rail(true)}</div></div>
+   <div><h4 style="margin:0 0 6px;font-size:12px;color:#9a9ca6">竖条（仅 SSH；Git 移除）</h4><div class="stage framed" style="padding:14px 120px 16px 16px">${rail('ghost')}</div></div>
   </div>
-  <div class="fit" style="margin-top:18px"><div class="stage framed">${winPure({small:true,overlay:palRows(),treeOff:true})}</div></div></figure>
-  <figure class="fig"><figcaption>目录树行右键（功能全迁，语义不变）</figcaption>
-  <div class="fit"><div class="stage framed">${winPure({small:true,overlay:treeMenu(),treeOff:true})}</div></div>
-  <div class="notes"><ul><li>冲突三选弹窗（覆盖/跳过/保留两者）与传输条语义不变，仅载体换树（6.3）。</li></ul></div></figure>`;}},
- {id:'p5',title:'5 状态与降级',html:()=>{A={states:'states',ctxbar:'ctxbar',layout:'layout'};
-  return `<figure class="fig"><figcaption>窄窗口：树收合<small>上下文条按钮变「展开」；shell 全宽</small></figcaption>
-  <div class="fit"><div class="stage framed">${winPure({small:true,treeOff:true})}</div></div></figure>
+  <div class="fit" style="margin-top:18px"><div class="stage framed">${winPure({small:true,overlay:palRows(),panelOff:true})}</div></div>
+  <div class="notes"><ul><li>远程文件面板操作集不变（上传/拖拽/下载/重命名/删除/压缩/复制路径、冲突三选、传输条），仅载体保持现状（6.6）。</li></ul></div></figure>`;}},
+ {id:'p5',title:'5 状态与降级',html:()=>{A={states:'states',ctxbar:'ctxbar'};
+  return `<figure class="fig"><figcaption>窄窗口：文件面板收合<small>沿用现状开合；shell 全宽</small></figcaption>
+  <div class="fit"><div class="stage framed">${winPure({small:true,panelOff:true})}</div></div></figure>
   <figure class="fig"><figcaption>状态矩阵样张<small>starting / running / exited / offline / spawn 失败，全部带文字与动作（3.2）</small></figcaption>
   <div class="notes"><ul>
    <li>exited：上下文条尾追加「已退出 (code)·Enter 重开」文字按钮；offline：冻结帧 + 重连（见页 2）；spawn/连接失败：shell 首行错误文字 + 重试按钮。</li>
-   <li>目录树失败按行内联（6.6），不整面板错误面——单目录权限问题不挡住其余目录。</li>
+   <li>侧栏分组折叠态与文件面板开合各自记忆、互不耦合（6.2）。</li>
    <li>浅色主题用右上开关整体切换验证；对比度由 a11y 测试钉（正文 ≥4.5、图标/点 ≥3）。</li>
   </ul></div></figure>`;}}
 ];
