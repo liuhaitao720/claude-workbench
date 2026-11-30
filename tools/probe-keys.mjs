@@ -72,6 +72,18 @@ if (comparePath !== null) {
   if (samePath(comparePath, outPath)) fail('--out must differ from --compare (refusing to overwrite the baseline)')
 }
 
+// ── 截图模式的前置校验（v2.3.0 收口评审 V-7）──────────────────────────
+// 截图会把占位项目的目录路径拍进画面，而它建在下面的临时 userData 里。系统临时目录默认在
+// 用户目录下（Windows 的 <盘>:\Users\<账号>\…、Linux 的 /home/<账号>/…）——本机账号名会跟着
+// 进入库的图片。app 侧还有一道同样的校验（probeShotsRefusal），这里提前拦是为了不必先
+// 构建再启动才发现。出图时把 TEMP / TMP 指到不含用户目录的路径（例：盘根下的专门目录）。
+if (process.env.CWB_PROBE_SHOTS && /[\\/](?:Users|home)[\\/][^\\/]+(?:[\\/]|$)/i.test(tmpdir())) {
+  fail(
+    `CWB_PROBE_SHOTS is set but os.tmpdir() is inside a user profile directory:\n  ${tmpdir()}\n` +
+      'The account name would end up in the screenshots. Set TEMP / TMP to a directory outside the user profile.'
+  )
+}
+
 // ── 构建 ──────────────────────────────────────────────────────────────
 
 console.log('[probe-keys] npm run build …')

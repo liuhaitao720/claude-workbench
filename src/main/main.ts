@@ -35,6 +35,7 @@ import {
   extractProbeHex,
   parseProbeKeysBaseline,
   probeCapsuleCount,
+  probeShotsRefusal,
   type ProbeBridgeResult,
   type ProbeKeyEventSample,
   type ProbeKeyResult,
@@ -473,8 +474,9 @@ async function evalProbeJson<T>(win: BrowserWindow, script: string, what: string
 }
 
 /**
- * v2.3.0 收口截图（可选：环境变量 CWB_PROBE_SHOTS=<目录>）。探针本来就在隔离的临时
- * userData 里用占位任务跑真实界面，截出的图天然只含占位数据（确认单 7.8）。
+ * v2.3.0 收口截图（可选：环境变量 CWB_PROBE_SHOTS=<目录>）。截图会把占位项目的目录路径拍进
+ * 画面，所以「只含占位数据」不是天然的，靠 runProbeKeys 开头的前置校验保证（probeShotsRefusal）：
+ * 数据目录必须是显式注入的隔离目录（CWB_USER_DATA），且路径不含用户目录段。
  * 只做 I/O；任何失败只记日志，不影响键位判定。
  */
 async function captureProbeShot(win: BrowserWindow, dir: string, name: string): Promise<void> {
@@ -586,8 +588,11 @@ async function runProbeKeys(ctx: AppContext, sink: PtyByteSink): Promise<void> {
   }
   if (!hookReady) smokeFail('renderer test hook (__cwbTest.openTask) not available — is ?smoke=1 loaded?')
 
-  // 收口截图（可选）：零项目引导卡必须在建任何项目之前截
+  // 收口截图（可选）：零项目引导卡必须在建任何项目之前截。前置校验放在建任何记录之前——
+  // 不合格就在这里退出，不给真实数据目录留下 probe-keys-project（收口评审 V-7）
   const shotsDir = process.env['CWB_PROBE_SHOTS']
+  const shotsRefusal = probeShotsRefusal(shotsDir, process.env['CWB_USER_DATA'], app.getPath('userData'))
+  if (shotsRefusal !== null) smokeFail(shotsRefusal)
   if (shotsDir !== undefined && shotsDir !== '') {
     await captureProbeShot(win, shotsDir, 'p6-empty-guide-dark')
   }

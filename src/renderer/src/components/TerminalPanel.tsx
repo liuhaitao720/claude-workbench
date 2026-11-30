@@ -16,6 +16,7 @@ import type { EffectiveTheme } from '../theme'
 import { connectionStateOfTask, isTaskInputFrozen, subscribeTaskData, useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { dispatchTerminalShortcut } from '../shortcuts'
+import { inTabStripNavigation } from '../hooks/tab-strip-nav'
 
 /**
  * 终端面板：每任务一个 xterm Terminal 实例（模块级缓存）。
@@ -520,7 +521,11 @@ function TerminalView({ task, active }: { task: TaskRecord; active: boolean }) {
         window.cwb.ptyResize(task.id, term.cols, term.rows)
       }
     }
-    const timer = window.setTimeout(() => terminalCache.get(task.id)?.focus(), 50)
+    // 收口评审 V-5：tab 条上的方向键导航期间不抢焦点（否则用户只能走一步，后续方向键进 TUI）
+    const timer = window.setTimeout(() => {
+      if (inTabStripNavigation()) return
+      terminalCache.get(task.id)?.focus()
+    }, 50)
     return () => window.clearTimeout(timer)
   }, [active, task.id])
 

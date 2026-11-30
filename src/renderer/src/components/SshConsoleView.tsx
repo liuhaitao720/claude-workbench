@@ -7,6 +7,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import type { ConnectionRecord } from '../../../shared/types'
 import { useAppStore, subscribeSshData } from '../store'
+import { inTabStripNavigation } from '../hooks/tab-strip-nav'
 import { useI18n } from '../i18n'
 import { dispatchTerminalShortcut } from '../shortcuts'
 import { loadFontSize } from '../font-size'
@@ -464,7 +465,10 @@ function SshTermPane({ cid, active }: { cid: string; active: boolean }) {
         /* 忽略 */
       }
       // v2.2.1 幕布期间不抢键盘（注入窗口内键入会拼进脚本行）
-      if (!useAppStore.getState().sshBootVeiling.includes(cid)) sshTermCache.get(cid)?.focus()
+      // 收口评审 V-5：tab 条上的方向键导航期间同样不抢（任务终端同一口径，见 TerminalPanel）
+      if (!inTabStripNavigation() && !useAppStore.getState().sshBootVeiling.includes(cid)) {
+        sshTermCache.get(cid)?.focus()
+      }
       // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在激活切换时重排
     }, [active, cid])
 

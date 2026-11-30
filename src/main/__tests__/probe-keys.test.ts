@@ -21,6 +21,7 @@ import {
   extractProbeHex,
   parseProbeKeysBaseline,
   probeCapsuleCount,
+  probeShotsRefusal,
   type ProbeAppAction,
   type ProbeBridgeResult,
   type ProbeKeyDef,
@@ -584,6 +585,39 @@ describe('parseProbeKeysBaseline（--compare 文件 → 可比对的 baseline）
     expect(parseProbeKeysBaseline('{"keys":[{"key":"Ctrl+K"}]}').ok).toBe(false)
     const bad = parseProbeKeysBaseline('{"keys":[{"key":"Ctrl+K","ptyBytesHex":"0b"},{"key":1,"ptyBytesHex":""}]}')
     expect(bad).toEqual({ ok: false, error: 'invalid keys[] entry: {"key":1,"ptyBytesHex":""}' })
+  })
+})
+
+describe('probeShotsRefusal（收口截图的前置校验：只在隔离且不含用户目录的数据目录里出图）', () => {
+  const NEUTRAL = process.platform === 'win32' ? 'D:\\cwb-probe-tmp\\cwb-probe-keys-abc' : '/tmp/cwb-probe-tmp/cwb-probe-keys-abc'
+  // 占位：账号名用文档保留值，不是真实用户名
+  const PROFILE =
+    process.platform === 'win32'
+      ? 'C:\\Users\\example-user\\AppData\\Local\\Temp\\cwb-probe-keys-abc'
+      : '/home/example-user/tmp/cwb-probe-keys-abc'
+
+  it('没要求截图 → 一律放行（与数据目录在哪无关）', () => {
+    expect(probeShotsRefusal(undefined, undefined, PROFILE)).toBeNull()
+    expect(probeShotsRefusal('', undefined, PROFILE)).toBeNull()
+  })
+
+  it('要求截图但没注入 CWB_USER_DATA → 拒绝：那是在用户真实的数据目录上出图', () => {
+    const reason = probeShotsRefusal('design/x', undefined, PROFILE)
+    expect(reason).not.toBeNull()
+    expect(reason).toContain('CWB_USER_DATA')
+    expect(probeShotsRefusal('design/x', '', PROFILE)).toContain('CWB_USER_DATA')
+  })
+
+  it('数据目录在用户目录下（Windows 的 Users 段 / Linux 的 home 段 / macOS 的 Users 段）→ 拒绝：账号名会进图', () => {
+    expect(probeShotsRefusal('design/x', PROFILE, PROFILE)).toContain('TEMP')
+    expect(probeShotsRefusal('design/x', '/home/example-user/x', '/home/example-user/x')).toContain('TEMP')
+    expect(probeShotsRefusal('design/x', '/Users/example-user/x', '/Users/example-user/x')).toContain('TEMP')
+  })
+
+  it('注入了隔离目录且路径不含用户目录段 → 放行（仓库目录、盘根下的专门目录都行）', () => {
+    expect(probeShotsRefusal('design/x', NEUTRAL, NEUTRAL)).toBeNull()
+    const inRepo = process.platform === 'win32' ? 'D:\\work\\app\\deploy\\.probe-tmp\\cwb-probe-keys-abc' : '/srv/work/app/deploy/.probe-tmp/cwb-probe-keys-abc'
+    expect(probeShotsRefusal('design/x', inRepo, inRepo)).toBeNull()
   })
 })
 

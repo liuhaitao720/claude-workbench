@@ -279,6 +279,43 @@ describe('终端聚焦：terminalFocusTick → focusActiveTerminal（C）', () =
     expect(useAppStore.getState().terminalFocusTick).toBe(1)
     expect(focus).toHaveBeenCalledTimes(1)
   })
+
+  it('tab 条上的方向键切 tab：焦点留在 tab 条上，任务终端不抢焦（收口评审 V-5）', async () => {
+    const second = makeTask({ id: 't2', projectId: 'pg', name: 'second', status: 'running', cwd: 'D:\\pg' })
+    useAppStore.setState({ projects: [project], tasks: [runner, second], openTaskIds: ['t1', 't2'], activeTaskId: 't1' })
+    await mountApp({ projects: [project], tasks: [runner, second] })
+    await waitFor(() => expect(terminalCache.get('t2')).toBeDefined())
+    const term2 = terminalCache.get('t2')
+    if (term2 === undefined) throw new Error('no xterm for t2')
+    const focus2 = vi.spyOn(term2, 'focus')
+    focus2.mockClear()
+    const tabAt = (index: number): HTMLElement => {
+      const el = screen.getByTestId('tabbar').querySelector<HTMLElement>(`[data-seq-index="${index}"]`)
+      if (el === null) throw new Error(`no tab #${index}`)
+      return el
+    }
+    tabAt(0).focus()
+    fireEvent.keyDown(tabAt(0), { key: 'ArrowRight' })
+    expect(useAppStore.getState().activeTaskId).toBe('t2')
+    // 「激活即聚焦」在 50ms 之后——过了这个点，焦点仍在新的前台 tab 上，终端的 focus() 没被调
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 130))
+    })
+    expect(document.activeElement?.getAttribute('data-seq-index')).toBe('1')
+    expect(focus2).not.toHaveBeenCalled()
+
+    // 正向对照：指针按下即结束方向键导航——之后鼠标点别的 tab 切回来，终端照旧自动聚焦
+    const term1 = terminalCache.get('t1')
+    if (term1 === undefined) throw new Error('no xterm for t1')
+    const focus1 = vi.spyOn(term1, 'focus')
+    focus1.mockClear()
+    fireEvent.pointerDown(document.body)
+    act(() => useAppStore.getState().setActive('t1'))
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 130))
+    })
+    expect(focus1).toHaveBeenCalledTimes(1)
+  })
 })
 
 // ── D：错误边界 ────────────────────────────────────────────────────────────

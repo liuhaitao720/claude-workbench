@@ -1655,7 +1655,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
             ? s.activeTaskId
             : (openTaskIds[openTaskIds.length - 1] ?? null),
         ...(reviewGone ? { reviewState: null, reviewActive: false, gitActive: false } : {}),
-        ...(gitGone ? { gitPanel: null } : {})
+        // 收口评审 V-6：Git 工作台在前台时删掉它所在的项目，gitActive 也要一起落——否则剩下的
+        // 任务终端可见却没有 tab 显示选中，前台上报为 null，该任务的待答复通知不再静默（违 1.21）
+        ...(gitGone ? { gitPanel: null, gitActive: false } : {})
       }
     })
   },
@@ -1922,7 +1924,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
   focusTaskFromNotice: (taskId) => {
     const s = get()
+    // 收口评审 V-1：除收件箱自身外还有浮层打开（对话框 / 面板 / 右键菜单）时，不把键盘焦点
+    // 送进被遮住的终端——字符键会直接进 TUI；也不开收件箱——它会开在对话框下面，成为看不见
+    // 的 Esc 栈顶。收件箱自己那一层不算遮挡：「前往」在同一动作里把它关掉。单任务通知此时
+    // 照常切到该任务（对话框关掉后就是它），只是不抢焦点
+    const covered = s.overlayDepth - (s.inboxOpen && !s.sshActive ? 1 : 0) > 0
     if (taskId === null || !s.tasks.some((t) => t.id === taskId)) {
+      if (covered) return
       // 合并通知 / 任务已不存在 → 落收件箱。在 SSH 视图下先切回开发视图：与 TabBar 从 SSH
       // 切回任务同一复位（只换前台，SSH 台留存、不断 shell）
       if (s.sshActive) set({ sshActive: false, reviewActive: false, gitActive: false })
@@ -1935,6 +1943,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (!s.openTaskIds.includes(taskId)) get().openTask(taskId)
     ensureTaskConnection(get, taskId)
     get().setActive(taskId)
+    if (covered) return
     // 终端 DOM 的聚焦由装配层监听 terminalFocusTick 完成（store 不碰 DOM）
     get().requestTerminalFocus()
   },

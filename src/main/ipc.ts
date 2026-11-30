@@ -546,6 +546,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     }
     // v2.3.0：任务终结 → 通知器清理该任务的限频 / 合并状态；终态不再计入待答复
     desktopNotify.forgetTask(taskId)
+    forgetHeldTask(taskId) // v2.3.0：挂起登记随任务终结清掉（收口评审 V-4b）
     recountAwaiting()
     // v2.0.2 任务结束审查提示（AI 开发完成 → toast [审查]）；尽力而为失败静默
     maybeReviewHint(task)
@@ -928,6 +929,21 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     if (counts.size === 0) heldByConnection.delete(cid)
     syncHeldTaskIds()
     recountAwaiting() // v2.3.0 触发源⑤：挂起集合变化
+  }
+  /**
+   * v2.3.0（收口评审 V-4b）：任务终结 / 被删 → 清它的挂起登记（所有分桶里的该任务条目）。
+   * 挂起中的任务被停止或退出时，hook 进程随任务被杀，bridge 的 pending 与 server 上的挂起
+   * 不经 onResolved——登记不清的话，这个任务重新跑起来后的下一次待答复会被一直排除出
+   * 托盘计数 / 桌面通知 / 收件箱，直到用户处理掉那条陈旧横幅。与 desktopNotify.forgetTask
+   * 同点调用；计数由调用方随后的 recountAwaiting 刷新。
+   */
+  function forgetHeldTask(taskId: string): void {
+    let changed = false
+    for (const [cid, counts] of heldByConnection) {
+      if (counts.delete(taskId)) changed = true
+      if (counts.size === 0) heldByConnection.delete(cid)
+    }
+    if (changed) syncHeldTaskIds()
   }
   // v2.2.0 手机答复桥（本地任务 hook 挂起 + presence 播报 + 桌面中止）
   const answerBridge: AnswerBridge = new AnswerBridge({
@@ -1315,6 +1331,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       tasks.remove(task.id)
       activity.forget(task.id)
       desktopNotify.forgetTask(task.id) // v2.3.0：删项目连带删任务——同 removeTask
+      forgetHeldTask(task.id)
     }
     recountAwaiting() // v2.3.0 触发源④：删项目连带删任务
     projects.remove(id)
@@ -1523,6 +1540,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     deletedSessions.add(task.sessionId)
     activity.forget(taskId) // v3.2 R8：settings 文件 + 内存态清理（远端文件留置——见 S4 concerns）
     desktopNotify.forgetTask(taskId) // v2.3.0：通知器清理该任务的限频 / 合并状态
+    forgetHeldTask(taskId)
     recountAwaiting() // v2.3.0 触发源④：删任务
     if (opts.deleteWorktree && task.worktreePath) {
       const project = projects.get(task.projectId)

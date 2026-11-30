@@ -4,6 +4,7 @@ import type { ConnectionRuntimeState, TaskRecord } from '../../../shared/types'
 import { selectPendingTasks, selectTabSequence, useAppStore } from '../store'
 import type { TabSeqItem } from '../store'
 import { useI18n } from '../i18n'
+import { beginTabStripNavigation, endTabStripNavigation } from '../hooks/tab-strip-nav'
 import { AttentionInbox } from './AttentionInbox'
 import { openGitWorkbench, resolveGitWorkbenchTarget } from './CommandPalette'
 import { SurfaceBoundary } from './ErrorBoundary'
@@ -128,6 +129,21 @@ export function TabBar() {
     }
   }, [fgIndex, focusReq])
 
+  // 收口评审 V-5：方向键导航信号的生命周期——方向键在 onTabKeyDown 里置位；任何非方向键的
+  // 按键与指针按下清零（见 hooks/tab-strip-nav）。任务终端与 SSH 终端的自动聚焦据此让位
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') endTabStripNavigation()
+    }
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('pointerdown', endTabStripNavigation, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('pointerdown', endTabStripNavigation, true)
+      endTabStripNavigation()
+    }
+  }, [])
+
   // 1.15：收件箱不在 SSH 视图内展开。鼠标点 SSH tab 时「点外部关闭」已经把它收了；键盘等方式
   // （Ctrl+Shift+S）进入 SSH 视图时若它还开着，就地收起——否则离开 SSH 视图那一刻会突然弹回并抢焦点
   const inboxOpen = useAppStore((s) => s.inboxOpen)
@@ -141,6 +157,7 @@ export function TabBar() {
     e.preventDefault()
     // 2.4：方向键与 Ctrl+Tab 共用统一序列（任务 → Git → SSH）。焦点不在这里直接移——
     // store 更新、DOM 提交后由上面的 effect 落到新的前台 tab（roving tabindex 已翻转）
+    beginTabStripNavigation() // 收口评审 V-5：这次切换来自方向键，终端不抢焦
     setFocusReq((n) => n + 1)
     cycleTab(e.key === 'ArrowLeft' ? -1 : 1)
   }

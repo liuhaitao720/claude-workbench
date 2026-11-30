@@ -32,7 +32,8 @@ export const FETCH_TIMEOUT_MS = 3_000
  * 完成或停止的时候提示」，选项确认「只留 等待答复 + 进程退出」。v2.2.0 的缺省全开
  * （1.13=A）自此作废；四开关保留可自行打开，已显式保存的布尔值不动——只有「没写 / 写了
  * 非布尔」的键才落到这里。cwb-server 自带一份独立缺省（server/src/notify.ts），远程任务
- * 的缺省随 server 发版生效，本常量只决定本机任务与设置页/写盘时的归一化口径。
+ * 的缺省随 server 发版生效——本常量只决定本机任务与本机作用域的归一化口径；远程作用域的
+ * 设置页按服务端缺省补（见 remote-notify.ts 的 REMOTE_SERVER_EVENT_FLAGS）。
  */
 export const DEFAULT_EVENT_FLAGS: NotifyEventFlags = {
   awaiting: true,
@@ -157,14 +158,14 @@ export function buildNotifyPayload(channel: NotifyConfig['channel'], text: strin
 }
 
 /**
- * notify.json `events` 段归一化（本地/远程共用；缺失/类型不符逐键回落 DEFAULT_EVENT_FLAGS
- * ——v2.3.0 起 awaiting/exit 开、stop/stopFailure 关）。
- * 远程路径（remote-notify）与本地 NotifyService 同语义——两端口径唯一。
+ * notify.json `events` 段归一化：缺失 / 类型不符的键逐键回落 `defaults`；不传即客户端的
+ * DEFAULT_EVENT_FLAGS（v2.3.0 起 awaiting/exit 开、stop/stopFailure 关）。
+ * 远程作用域（remote-notify）必须传 cwb-server 的缺省：推送判定在服务端做，补值口径要跟着
+ * 判定方走（收口评审 V-3）——两端缺省自 v2.3.0 起不再一致，同语义只对显式保存的布尔值成立。
  */
-export function normalizeEventFlags(raw: unknown): NotifyEventFlags {
+export function normalizeEventFlags(raw: unknown, defaults: NotifyEventFlags = DEFAULT_EVENT_FLAGS): NotifyEventFlags {
   const o = isPlainObj(raw) ? raw : {}
-  const flag = (k: keyof NotifyEventFlags): boolean =>
-    typeof o[k] === 'boolean' ? (o[k] as boolean) : DEFAULT_EVENT_FLAGS[k]
+  const flag = (k: keyof NotifyEventFlags): boolean => (typeof o[k] === 'boolean' ? (o[k] as boolean) : defaults[k])
   return {
     awaiting: flag('awaiting'),
     stop: flag('stop'),

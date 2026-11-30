@@ -150,10 +150,14 @@ export const SHORTCUTS: readonly ShortcutEntry[] = [
     when: overlayClosed,
     run: openPalette
   },
+  // 切 tab 的三组键两个域都生效（收口评审 V-2）：循环到 Git 虚拟 tab 后任务终端被隐藏、焦点落到
+  // 页面本体，下一键只能由页面级分发接住——只在终端域的话「两端环绕」到了 Git 就断链。
+  // 终端聚焦时仍由终端处理器先拦（单次分发）；页面级照常遵守三条规则（终端宿主内、输入框
+  // 内、有浮层时不分发）。不设 skipWhenTyping：与浏览器 tab 条一致，输入框里也能切 tab
   {
     id: 'cycle-next',
     combo: 'Ctrl+Tab',
-    scope: 'terminal',
+    scope: 'both',
     labelKey: 'sheet.act.cycleNext',
     match: (ev) => ctrlOnly(ev) && is(ev, 'tab', 'Tab'),
     run: () => useAppStore.getState().cycleTab(1)
@@ -161,7 +165,7 @@ export const SHORTCUTS: readonly ShortcutEntry[] = [
   {
     id: 'cycle-prev',
     combo: 'Ctrl+Shift+Tab',
-    scope: 'terminal',
+    scope: 'both',
     labelKey: 'sheet.act.cyclePrev',
     match: (ev) => ctrlShift(ev) && is(ev, 'tab', 'Tab'),
     run: () => useAppStore.getState().cycleTab(-1)
@@ -169,7 +173,7 @@ export const SHORTCUTS: readonly ShortcutEntry[] = [
   {
     id: 'jump-tab',
     combo: 'Ctrl+1…9',
-    scope: 'terminal',
+    scope: 'both',
     labelKey: 'sheet.act.jump',
     match: (ev) => ctrlDigit(ev) !== null,
     // 序号从 1 起 → 统一 tab 序列（任务 → Git → SSH）的下标从 0 起；越界由 jumpToTab 自己挡

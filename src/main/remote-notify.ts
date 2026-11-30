@@ -139,8 +139,25 @@ async function writeRemoteRaw(
 }
 
 /**
- * v2.2.0 远端设置聚合读（webhook + 事件开关 + 手机答复）：与本地 NotifyService
- * 同归一化语义；缺失/损坏逐段回落缺省。
+ * 远端 notify.json 缺键时的补值口径 = cwb-server 自己的缺省（收口评审 V-3）。
+ * 推送判定在服务端做：同一份缺 `events` 段的文件，服务端按它的 DEFAULT_EVENT_FLAGS 补。
+ * 远程作用域若按客户端缺省（v2.3.0 起非全开）补，设置页就会把「每轮完成 / 本轮异常结束」
+ * 显示为关，而未升级的 cwb-server 照常推送——用户以为已关。读、写两条路径都用这份口径，
+ * 保证页面显示什么、写出去的就是什么（切任意一个开关，其余键按这里补齐后整组落盘）。
+ *
+ * **与 server/src/notify.ts 的 DEFAULT_EVENT_FLAGS 保持一致**：服务端发版改缺省时同步改这里
+ * （第二步）。两端缺省重新对齐后这个常量可以删。
+ */
+export const REMOTE_SERVER_EVENT_FLAGS: NotifyEventFlags = {
+  awaiting: true,
+  stop: true,
+  stopFailure: true,
+  exit: true
+}
+
+/**
+ * v2.2.0 远端设置聚合读（webhook + 事件开关 + 手机答复）：事件开关按服务端缺省补缺键
+ * （见 REMOTE_SERVER_EVENT_FLAGS）；其余段缺失 / 损坏逐段回落客户端缺省。
  */
 export async function readRemoteNotifySettings(
   mgr: ConnectionManager,
@@ -154,19 +171,19 @@ export async function readRemoteNotifySettings(
       enabled: raw['enabled'] === true && url.length > 0,
       channel: url !== '' ? inferChannel(url) : 'generic'
     },
-    events: normalizeEventFlags(raw['events']),
+    events: normalizeEventFlags(raw['events'], REMOTE_SERVER_EVENT_FLAGS),
     answer: normalizeAnswerConfig(raw['answer'])
   }
 }
 
-/** 远端事件开关部分更新（read-modify-write 保留其余段） */
+/** 远端事件开关部分更新（read-modify-write 保留其余段；缺键按服务端缺省补——与读同一口径） */
 export async function writeRemoteNotifyEvents(
   mgr: ConnectionManager,
   cid: string,
   patch: Partial<NotifyEventFlags>
 ): Promise<NotifyEventFlags> {
   const raw = await readRemoteRaw(mgr, cid)
-  const next = mergeEventFlags(normalizeEventFlags(raw['events']), patch)
+  const next = mergeEventFlags(normalizeEventFlags(raw['events'], REMOTE_SERVER_EVENT_FLAGS), patch)
   await writeRemoteRaw(mgr, cid, { ...raw, events: next })
   return next
 }

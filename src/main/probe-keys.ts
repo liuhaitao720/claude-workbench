@@ -457,6 +457,33 @@ export function parseProbeKeysBaseline(text: string): { ok: true; baseline: Prob
   return { ok: true, baseline: { keys: out } }
 }
 
+/**
+ * 收口截图的前置校验（v2.3.0 收口评审 V-7）。截图会把占位项目的目录路径拍进画面，而这个
+ * 目录跟着 userData 走——所以出图有两个前提，缺一即拒绝（返回理由；null = 放行）：
+ * ① userData 必须是显式注入的隔离目录（CWB_USER_DATA）。不设的话探针跑在用户真实的数据
+ *    目录上：截图里是真实项目，还会在那里留下 probe-keys-project 项目记录；
+ * ② 目录路径不含用户目录段（Windows 的 `<盘>:\Users\<账号>\…`、Linux 的 `/home/<账号>/…`、
+ *    macOS 的 `/Users/<账号>/…`）。系统临时目录默认就在那里，账号名会跟着进入库的图片
+ *    （确认单 7.8）——出图时把 TEMP / TMP 指到不含用户目录的路径。
+ */
+export function probeShotsRefusal(
+  shotsDir: string | undefined,
+  userDataEnv: string | undefined,
+  userDataPath: string
+): string | null {
+  if (shotsDir === undefined || shotsDir === '') return null
+  if (userDataEnv === undefined || userDataEnv === '') {
+    return 'CWB_PROBE_SHOTS is set but CWB_USER_DATA is not — screenshots must run in an isolated data directory (refusing to capture real projects)'
+  }
+  if (USER_PROFILE_SEGMENT.test(userDataPath)) {
+    return 'CWB_PROBE_SHOTS: the data directory is inside a user profile directory, so the account name would end up in the screenshots — set TEMP / TMP to a directory outside the user profile (e.g. a dedicated directory at the drive root)'
+  }
+  return null
+}
+
+/** 用户目录段：`…/Users/<账号>/…`、`…/home/<账号>/…`（大小写不敏感；路径分隔符两种都认） */
+const USER_PROFILE_SEGMENT = /[\\/](?:Users|home)[\\/][^\\/]+(?:[\\/]|$)/i
+
 // ── 渲染进程观测脚本（webContents.executeJavaScript 的主世界 IIFE；ES5 写法对齐既有探针）────
 //
 // appAction 为什么走 DOM 投影：store（zustand）没有挂到 window 上，清单内没有直读缝。以下字段由渲染

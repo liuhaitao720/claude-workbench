@@ -2,6 +2,7 @@ import './test-setup'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   initListeners,
+  selectForegroundTask,
   selectPendingTasks,
   selectTabSequence,
   useAppStore
@@ -275,6 +276,26 @@ describe('applyTaskAttention：hook 级事件落库', () => {
     expect(Object.keys(s.attention)).toEqual(['b1'])
     expect(s.recentTaskIds).toEqual(['b1'])
     expect(s.activityMap).toEqual({ b1: 'awaiting' })
+  })
+
+  it('移除 Git 工作台所在的项目且 Git 在前台 → gitActive 一并落 false：有 tab 选中、前台上报回到剩余任务（收口评审 V-6）', async () => {
+    useAppStore.setState({
+      projects: [makeProject({ id: 'pa' }), makeProject({ id: 'pb' })],
+      tasks: [running('a1', 'pa'), running('b1', 'pb')],
+      openTaskIds: ['a1', 'b1'],
+      activeTaskId: 'a1',
+      gitPanel: { projectId: 'pa' },
+      gitActive: true
+    })
+    installCwbMock()
+    await useAppStore.getState().removeProjectFlow('pa')
+    const s = useAppStore.getState()
+    expect(s.gitPanel).toBeNull()
+    expect(s.gitActive).toBe(false)
+    // 终端面板照常可见 → 统一 tab 序列里必须有选中项，前台上报才落得到它（1.21）
+    expect(s.activeTaskId).toBe('b1')
+    expect(selectTabSequence(s).some((item) => item.kind === 'task' && item.taskId === 'b1')).toBe(true)
+    expect(selectForegroundTask(s)).toBe('b1')
   })
 
   it('任务删除后清理：removeConnectionFlow 级联删该连接下任务的 attention 与 recentTaskIds', async () => {
@@ -691,6 +712,54 @@ describe('focusTaskFromNotice：系统通知点击的落点（确认单 1.26 / 1
     useAppStore.getState().focusTaskFromNotice('r2')
     expect(api.connectConnection).toHaveBeenCalledTimes(2)
     expect(api.resumeTask).not.toHaveBeenCalled()
+  })
+
+  it('有浮层打开时（对话框盖在上面）：单任务通知照常切到该任务，但不把键盘焦点送进被遮住的终端（收口评审 V-1）', () => {
+    installCwbMock()
+    useAppStore.setState({
+      tasks: [running('t1'), running('t2')],
+      openTaskIds: ['t1', 't2'],
+      activeTaskId: 't1',
+      inboxOpen: false,
+      overlayDepth: 1
+    })
+    const tick = useAppStore.getState().terminalFocusTick
+    useAppStore.getState().focusTaskFromNotice('t2')
+    const s = useAppStore.getState()
+    expect(s.activeTaskId).toBe('t2')
+    expect(s.inboxOpen).toBe(false)
+    expect(s.terminalFocusTick).toBe(tick)
+    // 正向对照：浮层关掉后同一动作恢复「切过去并聚焦终端」
+    useAppStore.setState({ overlayDepth: 0 })
+    useAppStore.getState().focusTaskFromNotice('t1')
+    expect(useAppStore.getState().activeTaskId).toBe('t1')
+    expect(useAppStore.getState().terminalFocusTick).toBe(tick + 1)
+  })
+
+  it('有浮层打开时：合并通知 / 托盘首项不开收件箱——它会开在对话框下面，成为看不见的 Esc 栈顶（收口评审 V-1）', () => {
+    installCwbMock()
+    useAppStore.setState({ tasks: [running('t1')], openTaskIds: ['t1'], activeTaskId: 't1', inboxOpen: false, overlayDepth: 1 })
+    useAppStore.getState().focusTaskFromNotice(null)
+    expect(useAppStore.getState().inboxOpen).toBe(false)
+    // 正向对照
+    useAppStore.setState({ overlayDepth: 0 })
+    useAppStore.getState().focusTaskFromNotice(null)
+    expect(useAppStore.getState().inboxOpen).toBe(true)
+  })
+
+  it('收件箱自身那一层不算遮挡：收件箱开着（Esc 栈深 1）按「前往」照常关收件箱并请求聚焦终端', () => {
+    installCwbMock()
+    useAppStore.setState({
+      tasks: [running('t1'), running('t2')],
+      openTaskIds: ['t1', 't2'],
+      activeTaskId: 't1',
+      inboxOpen: true,
+      overlayDepth: 1
+    })
+    const tick = useAppStore.getState().terminalFocusTick
+    useAppStore.getState().focusTaskFromNotice('t2')
+    expect(useAppStore.getState().inboxOpen).toBe(false)
+    expect(useAppStore.getState().terminalFocusTick).toBe(tick + 1)
   })
 })
 

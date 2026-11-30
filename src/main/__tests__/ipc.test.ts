@@ -1675,6 +1675,57 @@ describe('v2.3.0 注意力事件与托盘待答复计数（createAppContext + on
       vi.restoreAllMocks()
     }
   })
+
+  it('v2.3.0 任务转终态 → 清它的挂起登记（收口评审 V-4b）：本地与远程挂起都清；重新跑起来后的待答复不再被陈旧登记排除', async () => {
+    const conn = fakeConnection()
+    boot({ connection: conn.connection })
+    const responses: Promise<Response>[] = []
+    try {
+      vi.spyOn(RemotePtyHub.prototype, 'hookUrlBaseFor').mockResolvedValue('http://127.0.0.1:31280')
+      vi.spyOn(RemotePtyManager.prototype, 'spawnClaudeWithOutcome').mockResolvedValue('spawned')
+      await invoke(IpcChannels.AnswerConfigSet, undefined, { enabled: true })
+      vi.spyOn(ctx.remotePty, 'answerConnectionId').mockResolvedValue('conn-a')
+      const uplinked: ClientFrame[] = []
+      vi.spyOn(ctx.remotePty, 'sendFrame').mockImplementation((_cid, frame) => {
+        uplinked.push(frame)
+        return true
+      })
+      const local = await createSharedTask('held-stop-local', '本地停')
+      const remote = await createRemoteTask(conn, 'held-stop-remote', '远程停')
+      responses.push(fireLocalHold(local.task.id))
+      await ackLocalHold(uplinked, local.task.id)
+      ctx.answer.handleServerPending('conn-a', {
+        pendingId: 'srv-held-stop',
+        taskId: remote.task.id,
+        event: 'PermissionRequest',
+        kind: 'permission',
+        taskName: '远程停',
+        questions: []
+      })
+      await vi.waitFor(() => expect(ctx.heldTaskIds.size).toBe(2))
+      expect(ctx.attentionAwaitingCount()).toBe(0) // 前提：两条挂起都被排除出计数
+
+      // 任务在挂起中被停止：hook 进程随任务被杀，bridge 与 server 上的 pending 不经 onResolved
+      await invoke(IpcChannels.TasksStop, local.task.id)
+      expect(await statusOf(local.task.id)).toBe('stopped')
+      expect(ctx.heldTaskIds.has(local.task.id)).toBe(false)
+      await invoke(IpcChannels.TasksStop, remote.task.id)
+      expect(await statusOf(remote.task.id)).toBe('stopped')
+      expect(ctx.heldTaskIds.size).toBe(0)
+
+      // 重新跑起来后再次待答复（关掉手机应答 → 不挂起，hook 立即回落 TUI）：照常计入
+      await invoke(IpcChannels.AnswerConfigSet, undefined, { enabled: false })
+      await invoke<TaskRecord>(IpcChannels.TasksResume, local.task.id)
+      expect(await statusOf(local.task.id)).toBe('running')
+      expect((await fireLocalHold(local.task.id)).status).toBe(200)
+      await vi.waitFor(() => expect(ctx.attentionAwaitingCount()).toBe(1))
+    } finally {
+      // 被停止任务的那条挂起 hook 请求在 bridge 里仍悬挂（任务被杀不经 onResolved）——这里落定
+      ctx.answer.releaseAll()
+      for (const response of responses) await response.catch(() => {})
+      vi.restoreAllMocks()
+    }
+  })
 })
 
 /**

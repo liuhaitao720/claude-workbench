@@ -140,6 +140,12 @@ describe('SHORTCUTS（注册表）', () => {
     ])
     expect(entryById('palette').scope).toBe('both')
     expect(entryById('sheet').scope).toBe('both')
+    // 收口评审 V-2：切 tab 的三组键两个域都生效——只在终端域的话，循环到 Git 虚拟 tab 后
+    // 终端隐藏、焦点落到页面本体，再按就没反应，「两端环绕」不可达
+    for (const id of ['cycle-next', 'cycle-prev', 'jump-tab']) {
+      expect(entryById(id).scope).toBe('both')
+      expect(entryById(id).skipWhenTyping).toBeUndefined() // 与浏览器 tab 条一致：输入框内也切
+    }
     for (const id of ['new-task', 'focus-search', 'toggle-sidebar', 'git-workbench', 'ssh-view']) {
       expect(entryById(id).scope).toBe('page')
       expect(entryById(id).skipWhenTyping).toBe(true) // 对齐旧 effect：焦点在输入框内不劫持
@@ -381,6 +387,35 @@ describe('dispatchPageShortcut（页面级：三条不劫持 / 不分发规则�
   it('输入法组合期不分发（isComposing）', () => {
     expect(press(document.body, { ...CTRL_K, isComposing: true })).toEqual([false])
     expect(useAppStore.getState().paletteOpen).toBe(false)
+  })
+
+  it('切 tab 的键在终端之外也分发（收口评审 V-2）：Git 虚拟 tab 在前台、焦点在页面本体时，循环与跳转照常', () => {
+    const CTRL_TAB: KeyboardEventInit = { key: 'Tab', code: 'Tab', ctrlKey: true }
+    // 序列 = t1, t2, t3, Git；当前在末位 Git → 向后环绕到首项
+    useAppStore.setState({ gitPanel: { projectId: 'p1' }, gitActive: true })
+    expect(press(document.body, CTRL_TAB)).toEqual([true])
+    expect(useAppStore.getState().gitActive).toBe(false)
+    expect(useAppStore.getState().activeTaskId).toBe('t1')
+    // 首项向前 → 环绕到末位 Git
+    expect(press(document.body, { ...CTRL_TAB, shiftKey: true })).toEqual([true])
+    expect(useAppStore.getState().gitActive).toBe(true)
+    // Ctrl+数字直接跳
+    expect(press(document.body, { key: '3', code: 'Digit3', ctrlKey: true })).toEqual([true])
+    expect(useAppStore.getState().activeTaskId).toBe('t3')
+    expect(useAppStore.getState().gitActive).toBe(false)
+    // 不受 pageShortcutsEnabled 门控（与 Ctrl+K / Ctrl+/ 同口径）
+    expect(useAppStore.getState().pageShortcutsEnabled).toBe(false)
+    // 页面级的三条规则照常适用：终端宿主内不分发（由终端自己的处理器拦截）；有浮层时不分发
+    const host = document.createElement('div')
+    host.className = 'term-host'
+    const ta = document.createElement('textarea')
+    host.appendChild(ta)
+    document.body.appendChild(host)
+    expect(press(ta, CTRL_TAB)).toEqual([false])
+    host.remove()
+    useAppStore.setState({ overlayDepth: 1 })
+    expect(press(document.body, CTRL_TAB)).toEqual([false])
+    expect(useAppStore.getState().activeTaskId).toBe('t3')
   })
 })
 
