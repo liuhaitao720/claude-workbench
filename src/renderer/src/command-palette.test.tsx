@@ -39,7 +39,13 @@ vi.mock('./components/TaskStatusDot', async (importOriginal) => {
  */
 
 /** 三条命令的显示文案（组件里取自 i18n；纯函数只认传入的字符串） */
-const LABELS: PaletteLabels = { newTask: '新建任务', git: '打开 Git 工作台', sheet: '快捷键一览' }
+const LABELS: PaletteLabels = {
+  newTask: '新建任务',
+  git: '打开 Git 工作台',
+  sheet: '快捷键一览',
+  term: '打开终端',
+  sshTerm: '打开 SSH 终端'
+}
 
 const EARLY = '2026-01-01T00:00:00.000Z'
 const LATE = '2026-06-01T00:00:00.000Z'
@@ -57,6 +63,7 @@ function src(over: Partial<PaletteSource> = {}): PaletteSource {
     answerPendings: [],
     selectedProjectId: null,
     activeTaskId: null,
+    sshConsoleCid: null,
     sshActive: false,
     gitPanel: null,
     ...over
@@ -187,12 +194,16 @@ describe('indexPalette / searchPalette（纯函数）', () => {
       'connection:c1',
       'command:newTask',
       'command:git',
-      'command:sheet'
+      'command:sheet',
+      'command:term',
+      'command:sshterm'
     ])
     expect(out.map((e) => e.group)).toEqual([
       'tasks',
       'projects',
       'connections',
+      'commands',
+      'commands',
       'commands',
       'commands',
       'commands'
@@ -248,7 +259,7 @@ describe('indexPalette / searchPalette（纯函数）', () => {
       }),
       LABELS
     )
-    expect(keys(searchPalette(entries, '>'))).toEqual(['command:newTask', 'command:git', 'command:sheet'])
+    expect(keys(searchPalette(entries, '>'))).toEqual(['command:newTask', 'command:git', 'command:sheet', 'command:term', 'command:sshterm'])
     expect(keys(searchPalette(entries, '>git'))).toEqual(['command:git'])
     expect(keys(searchPalette(entries, '  >  git '))).toEqual(['command:git'])
     expect(searchPalette(entries, '>没有这条命令')).toEqual([])
@@ -292,7 +303,9 @@ describe('indexPalette / searchPalette（纯函数）', () => {
       ['connection:c1', ['gamma', '203.0.113.1', 'dev']],
       ['command:newTask', ['新建任务']],
       ['command:git', ['打开 git 工作台']],
-      ['command:sheet', ['快捷键一览']]
+      ['command:sheet', ['快捷键一览']],
+      ['command:term', ['打开终端']],
+      ['command:sshterm', ['打开 ssh 终端']]
     ])
     // 正向对照：同一个查询词放进白名单字段（任务名）就能命中——上面的空结果不是查询失灵
     const hit = indexPalette(src({ tasks: [task('t2', { name: 'needle-alpha' })] }), LABELS)
@@ -310,7 +323,7 @@ describe('indexPalette / searchPalette（纯函数）', () => {
   it('「新建任务」：sshActive 时不列出；无选中项目时 disabled；有选中项目时可用并显示项目名', () => {
     const projects = [makeProject({ id: 'p1', name: 'P1' })]
     const inSsh = indexPalette(src({ sshActive: true, projects, selectedProjectId: 'p1' }), LABELS)
-    expect(keys(searchPalette(inSsh, '>'))).toEqual(['command:git', 'command:sheet'])
+    expect(keys(searchPalette(inSsh, '>'))).toEqual(['command:git', 'command:sheet', 'command:term', 'command:sshterm'])
     const noSel = searchPalette(indexPalette(src({ projects }), LABELS), '>')
     expect(noSel[0]?.key).toBe('command:newTask')
     expect(noSel[0]?.disabled).toBe(true)
@@ -338,7 +351,9 @@ describe('indexPalette / searchPalette（纯函数）', () => {
     expect(none.map((e) => [e.key, e.disabled])).toEqual([
       ['command:newTask', true],
       ['command:git', true],
-      ['command:sheet', false]
+      ['command:sheet', false],
+      ['command:term', true],
+      ['command:sshterm', true]
     ])
   })
 })
@@ -486,7 +501,9 @@ describe('CommandPalette 组件', () => {
       'project:p1',
       'command:newTask',
       'command:git',
-      'command:sheet'
+      'command:sheet',
+      'command:term',
+      'command:sshterm'
     ])
     expect(activeKey()).toBe('task:t1') // 默认高亮第一项
     press('ArrowDown')
@@ -496,16 +513,18 @@ describe('CommandPalette 组件', () => {
     press('ArrowUp')
     expect(activeKey()).toBe('task:t2')
     press('End')
-    expect(activeKey()).toBe('command:sheet')
+    expect(activeKey()).toBe('command:term') // sshterm 无连接=disabled，导航跳过、列表仍可见
     press('ArrowDown')
     expect(activeKey()).toBe('task:t1') // 末端环绕到首
     press('ArrowUp')
-    expect(activeKey()).toBe('command:sheet') // 首端环绕到尾
+    expect(activeKey()).toBe('command:term') // 首端环绕到尾（sshterm disabled 跳过）
     press('Home')
     expect(activeKey()).toBe('task:t1')
 
     expect(screen.getAllByRole('option').map((o) => o.getAttribute('aria-selected'))).toEqual([
       'true',
+      'false',
+      'false',
       'false',
       'false',
       'false',
@@ -680,7 +699,7 @@ describe('CommandPalette 组件', () => {
     seed({ selectedProjectId: 'p1' })
     renderPalette()
     typeQuery('>')
-    expect(optionKeys()).toEqual(['command:newTask', 'command:git', 'command:sheet'])
+    expect(optionKeys()).toEqual(['command:newTask', 'command:git', 'command:sheet', 'command:term', 'command:sshterm'])
     press('Enter')
     expect(useAppStore.getState().newTaskRequest).toEqual({ projectId: 'p1', tick: 1 })
     expect(useAppStore.getState().paletteOpen).toBe(false)
@@ -700,7 +719,7 @@ describe('CommandPalette 组件', () => {
     useAppStore.setState({ sshActive: true })
     reopen()
     typeQuery('>')
-    expect(optionKeys()).toEqual(['command:git', 'command:sheet'])
+    expect(optionKeys()).toEqual(['command:git', 'command:sheet', 'command:term', 'command:sshterm'])
   })
 
   it('命令「Git 工作台」：未开 → openGitPanel(目标)；已开 → activateGit（不换目标）；无目标 → disabled', () => {
@@ -737,6 +756,7 @@ describe('CommandPalette 组件', () => {
     renderPalette()
     typeQuery('>')
     press('End')
+    press('ArrowUp') // End 落 term（sshterm disabled 跳过）；回退一条到 sheet
     expect(activeKey()).toBe('command:sheet')
     press('Enter')
     const s = useAppStore.getState()
@@ -821,7 +841,7 @@ describe('CommandPalette：空态 / 页脚 / 鼠标 / 隔离', () => {
     expect(foot()).toContain('↑↓ 选择')
     expect(foot()).toContain('Enter 执行')
     expect(foot()).toContain('输入 > 只看命令')
-    expect(foot()).toContain('6 条结果') // 1 任务 + 1 项目 + 1 连接 + 3 命令
+    expect(foot()).toContain('8 条结果') // 1 任务 + 1 项目 + 1 连接 + 5 命令
 
     const headers = Array.from(document.querySelectorAll('.cpal-group')).map((n) => n.textContent)
     expect(headers).toEqual(['任务', '项目', 'SSH 连接', '命令'])

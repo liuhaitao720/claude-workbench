@@ -120,7 +120,11 @@ const HANDLE = {
   DiffFile: 'cwb:diff:file',
   // ── v2.1.0 SSH 纯终端（不启 claude CLI）──────────────────────────
   SshShellOpen: 'cwb:ssh-shell:open',
-  SshShellClose: 'cwb:ssh-shell:close'
+  SshShellClose: 'cwb:ssh-shell:close',
+  // ── 第 2 步 W1 本机终端（确认单 2.1/2.2/2.6；term.local 命名空间，design-r1）──
+  TermLocalOpen: 'cwb:term-local:open',
+  TermLocalClose: 'cwb:term-local:close',
+  TermLocalList: 'cwb:term-local:list'
 } as const
 
 const SEND = {
@@ -129,6 +133,9 @@ const SEND = {
   /** v2.1.0 SSH 纯终端键入/栅格（SEND 面——高频流不走 handle 往返） */
   SshShellWrite: 'cwb:ssh-shell:write',
   SshShellResize: 'cwb:ssh-shell:resize',
+  /** 第 2 步 W1 本机终端键入/栅格（SEND 面——高频流不走 handle 往返） */
+  TermLocalWrite: 'cwb:term-local:write',
+  TermLocalResize: 'cwb:term-local:resize',
   SmokeReport: 'cwb:smoke:report',
   /** v0.5⑥：renderer window.close() 重定向（Electron 44 JS-close 直接销毁不走 close 事件） */
   WindowClose: 'cwb:window:close',
@@ -157,6 +164,10 @@ const EVENT = {
   SshData: 'cwb:event:ssh-data',
   /** v2.1.0 SSH 纯终端会话结束（远端退出/断连/本地关闭） */
   SshClosed: 'cwb:event:ssh-closed',
+  /** 第 2 步 W1 本机终端输出流（node-pty shell → xterm） */
+  TermLocalData: 'cwb:event:term-local-data',
+  /** 第 2 步 W1 本机终端会话退出（shell 退出码） */
+  TermLocalExit: 'cwb:event:term-local-exit',
   /** v2.2.0 手机答复：待答复横幅（server 回执/远程挂起） */
   AnswerPending: 'cwb:event:answer-pending',
   /** v2.2.0 手机答复：已处理（清横幅 + toast） */

@@ -135,6 +135,7 @@ describe('SHORTCUTS（注册表）', () => {
       'Ctrl+F',
       'Ctrl+B',
       'Ctrl+Shift+D',
+      'Ctrl+Shift+T',
       'Ctrl+Shift+S',
       'Ctrl+Shift+P'
     ])
@@ -464,7 +465,7 @@ describe('快捷键一览（sheetRows）', () => {
         .map((r) => r.combo)
     expect(byTag('active')).toEqual(['Ctrl+K', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Ctrl+1…9', 'Ctrl+/'])
     // 末行「其余组合键」：表外一律放行——与 2.1 的取舍同一口径
-    expect(byTag('pass')).toEqual(['Ctrl+N', 'Ctrl+F', 'Ctrl+B', 'Ctrl+Shift+D', 'Ctrl+Shift+S', '…'])
+    expect(byTag('pass')).toEqual(['Ctrl+N', 'Ctrl+F', 'Ctrl+B', 'Ctrl+Shift+D', 'Ctrl+Shift+T', 'Ctrl+Shift+S', '…'])
     expect(byTag('internal')).toEqual(['Ctrl+Shift+F'])
     // 三种标签的文案取自字典，互不相同（不出现空的或重复的标签）
     for (const lang of ['zh', 'en'] as const) {

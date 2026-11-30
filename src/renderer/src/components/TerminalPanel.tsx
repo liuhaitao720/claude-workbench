@@ -12,6 +12,7 @@ import { terminalThemeFor } from '../theme'
 import { SidebarMenu } from './SidebarMenu'
 import { GitFrame } from './GitPanel'
 import { SshConsoleView } from './SshConsoleView'
+import { LocalTerminal } from './LocalTerminal'
 import type { EffectiveTheme } from '../theme'
 import { connectionStateOfTask, isTaskInputFrozen, subscribeTaskData, useAppStore } from '../store'
 import { useI18n } from '../i18n'
@@ -766,6 +767,8 @@ export function TerminalPanel() {
   const reviewState = useAppStore((s) => s.reviewState)
   // v2.1.0 SSH 纯终端：sshActive 时 SSH 控制台占前台（三方互斥——任务/审查退后台）
   const sshActive = useAppStore((s) => s.sshActive)
+  const termLocals = useAppStore((s) => s.termLocals)
+  const activeTermLocalId = useAppStore((s) => s.activeTermLocalId)
   // v2.2.5 Git 前台（GitFrame；工作区模式内部复用 DiffReview）
   const gitPanel = useAppStore((s) => s.gitPanel)
   const gitActive = useAppStore((s) => s.gitActive)
@@ -795,7 +798,7 @@ export function TerminalPanel() {
   // 任务时 activeTaskId 没变、active 不翻转，「激活即聚焦」不跑，终端重新可见却接不到键盘
   // （Ctrl+Tab 环绕回来、鼠标点回原任务 tab 都会卡在这一步）。方向键导航的让位在聚焦 effect 里
   const taskFrontHidden =
-    (reviewActive && reviewState !== null) || (gitActive && gitPanel !== null) || sshActive
+    (reviewActive && reviewState !== null) || (gitActive && gitPanel !== null) || sshActive || activeTermLocalId !== null
 
   return (
     <div className="terminal-panel">
@@ -828,6 +831,20 @@ export function TerminalPanel() {
           <SshConsoleView connectionId={sshConsoleCid} />
         </div>
       )}
+      {/* 第 2 步 W1 本机终端：每台常驻不卸载（xterm 实例与回滚保留），非前台 display:none（同 ssh 台先例） */}
+      {termLocals.map((r) => (
+        <div
+          key={r.id}
+          className="term-local-host"
+          style={
+            activeTermLocalId === r.id
+              ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }
+              : { display: 'none' }
+          }
+        >
+          <LocalTerminal record={r} />
+        </div>
+      ))}
       {/* v2.1.2 SSH 视图空态：sshActive 但未选中连接（零连接初始态入口）——
           主区给引导，实际动作在左侧 SshServerSidebar（选服务器/＋新建） */}
       {sshActive && sshConsoleCid === null && (

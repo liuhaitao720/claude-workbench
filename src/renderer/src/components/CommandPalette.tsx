@@ -16,7 +16,7 @@ import type { ConnectionRecord, ProjectRecord, TaskRecord } from '../../../share
 import { useI18n } from '../i18n'
 import type { MessageKey } from '../i18n'
 import { useEscapeClose } from '../hooks/useEscapeClose'
-import { selectPendingTasks, useAppStore } from '../store'
+import { resolveTerminalTarget, selectPendingTasks, useAppStore } from '../store'
 import { SurfaceBoundary } from './ErrorBoundary'
 import { Icon } from './icons'
 import type { IconName } from './icons'
@@ -40,6 +40,7 @@ export type PaletteSource = Pick<
   | 'answerPendings'
   | 'selectedProjectId'
   | 'activeTaskId'
+  | 'sshConsoleCid'
   | 'sshActive'
   | 'gitPanel'
 >
@@ -47,13 +48,15 @@ export type PaletteSource = Pick<
 export type PaletteGroup = 'tasks' | 'projects' | 'connections' | 'commands'
 
 /** 命令集（D-6：只这三条；停止任务、关闭 tab 一类有副作用的动作 2.7 已否决） */
-export type PaletteCommandId = 'newTask' | 'git' | 'sheet'
+export type PaletteCommandId = 'newTask' | 'git' | 'sheet' | 'term' | 'sshterm'
 
 /** 三条命令的显示文案：组件从 i18n 取好后传入，纯函数不依赖语言状态 */
 export interface PaletteLabels {
   newTask: string
   git: string
   sheet: string
+  term: string
+  sshTerm: string
 }
 
 interface PaletteEntryBase {
@@ -109,7 +112,7 @@ function connectionFields(c: Pick<ConnectionRecord, 'name' | 'host' | 'user' | '
 const GROUP_ORDER: Record<PaletteGroup, number> = { tasks: 0, projects: 1, connections: 2, commands: 3 }
 
 /** 命令的固定顺序（D-6 的列出顺序） */
-const COMMAND_ORDER: Record<PaletteCommandId, number> = { newTask: 0, git: 1, sheet: 2 }
+const COMMAND_ORDER: Record<PaletteCommandId, number> = { newTask: 0, git: 1, sheet: 2, term: 3, sshterm: 4 }
 
 /** ISO 时间戳 → epoch ms；非法值记 0（排最后），不让 NaN 进比较器 */
 function timeOf(iso: string): number {
@@ -253,6 +256,11 @@ export function indexPalette(s: PaletteSource, labels: PaletteLabels): PaletteEn
     )
   )
   commands.push(command('sheet', labels.sheet, false))
+  // 第 2 步 W1（确认单 1.2/1.3）：终端 / SSH 终端命令（open 类、无副作用，2.7 口径扩展）
+  const termTarget = resolveTerminalTarget(s)
+  commands.push(command('term', labels.term, termTarget === null))
+  const sshTermCid = s.sshConsoleCid ?? s.connections[0]?.id ?? null
+  commands.push(command('sshterm', labels.sshTerm, sshTermCid === null))
   return [...tasks, ...projects, ...connections, ...commands]
 }
 
@@ -334,7 +342,16 @@ export function runPaletteEntry(entry: PaletteEntry, s: StoreState): void {
     case 'command':
       if (entry.commandId === 'newTask') s.requestNewTask(s.selectedProjectId)
       else if (entry.commandId === 'git') openGitWorkbench(s)
-      else {
+      else if (entry.commandId === 'term') {
+        const target = resolveTerminalTarget(s)
+        if (target !== null) {
+          if (target.kind === 'local') void s.openTermLocal(target.projectId)
+          else void s.openSshConsole(target.connectionId, target.dir)
+        }
+      } else if (entry.commandId === 'sshterm') {
+        const cid = s.sshConsoleCid ?? s.connections[0]?.id
+        if (cid !== undefined) void s.openSshConsole(cid)
+      } else {
         s.setPaletteOpen(false)
         s.setShortcutSheetOpen(true)
       }
@@ -451,6 +468,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }): ReactElement {
   const answerPendings = useAppStore((s) => s.answerPendings)
   const selectedProjectId = useAppStore((s) => s.selectedProjectId)
   const activeTaskId = useAppStore((s) => s.activeTaskId)
+  const sshConsoleCid = useAppStore((s) => s.sshConsoleCid)
   const sshActive = useAppStore((s) => s.sshActive)
   const gitPanel = useAppStore((s) => s.gitPanel)
 
@@ -458,7 +476,9 @@ function PaletteDialog({ onClose }: { onClose: () => void }): ReactElement {
     () => ({
       newTask: t('palette.cmd.newTask'),
       git: t('palette.cmd.git'),
-      sheet: t('palette.cmd.sheet')
+      sheet: t('palette.cmd.sheet'),
+      term: t('palette.cmd.term'),
+      sshTerm: t('palette.cmd.sshTerm')
     }),
     [t]
   )
@@ -476,6 +496,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }): ReactElement {
           answerPendings,
           selectedProjectId,
           activeTaskId,
+          sshConsoleCid,
           sshActive,
           gitPanel
         },
@@ -492,6 +513,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }): ReactElement {
       answerPendings,
       selectedProjectId,
       activeTaskId,
+      sshConsoleCid,
       sshActive,
       gitPanel,
       labels

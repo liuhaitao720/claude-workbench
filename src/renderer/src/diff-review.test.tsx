@@ -188,15 +188,15 @@ describe('DiffReview 组件交互', () => {
   })
 })
 
-describe('v2.0.3 审查竖条入口（常驻可见）', () => {
-  it('git 项目 + active 任务 → 竖条「Git」可见；点击直接开 Git 面板（历史模式=Git 管理同款）；非 git 无按钮', async () => {
+describe('Git 常驻入口（胶囊；第 2 步 W2 竖条 Git 按钮移除，确认单 1.1）', () => {
+  it('git 项目 + active 任务 → 胶囊「Git」可见；点击直接开 Git 面板（历史模式=Git 管理同款）', async () => {
     await renderApp()
     const wtTask = makeTask({ id: 'tw', projectId: 'p1', name: 'worktree 活', cwd: 'D:\\repo-a', worktreePath: 'D:\\repo-a\\.cwb-worktrees\\tw' })
     useAppStore.setState((s) => ({ tasks: [...s.tasks, wtTask], openTaskIds: [...s.openTaskIds, 'tw'], activeTaskId: 'tw' }))
-    const rail = await screen.findByTestId('btn-review-rail')
-    expect(rail.textContent).toContain('Git')
+    const cap = await screen.findByTestId('tab-git')
+    expect(cap.textContent).toContain('Git')
     // v2.2.5（用户指令）：快捷入口与「Git 管理…」同语义——开 Git 面板而非工作区模式
-    fireEvent.click(rail)
+    fireEvent.click(cap)
     await waitFor(() => {
       expect(useAppStore.getState().gitPanel?.projectId).toBe('p1')
       expect(useAppStore.getState().gitActive).toBe(true)

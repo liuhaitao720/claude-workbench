@@ -28,6 +28,9 @@ import type {
   ReviewHintEvent,
   SftpBrowseResult,
   SshClosedEvent,
+  TermLocalSession,
+  TermLocalDataEvent,
+  TermLocalExitEvent,
   SshDataEvent,
   SkillInfo,
   SkillMarketEntry,
@@ -400,6 +403,26 @@ const api: CWBApi = {
     const listener = (_e: Electron.IpcRendererEvent, ev: SshClosedEvent): void => cb(ev)
     ipcRenderer.on(IpcChannels.SshClosed, listener)
     return () => ipcRenderer.removeListener(IpcChannels.SshClosed, listener)
+  },
+  // ── 第 2 步 W1 本机终端（term-local 命名空间；确认单 2.1/2.2/2.6）─────────
+  termLocalOpen: (cwd) => ipcRenderer.invoke(IpcChannels.TermLocalOpen, cwd) as Promise<TermLocalSession>,
+  termLocalWrite: (id, data) => {
+    void ipcRenderer.send(IpcChannels.TermLocalWrite, id, data)
+  },
+  termLocalResize: (id, cols, rows) => {
+    void ipcRenderer.send(IpcChannels.TermLocalResize, id, cols, rows)
+  },
+  termLocalClose: (id) => ipcRenderer.invoke(IpcChannels.TermLocalClose, id) as Promise<void>,
+  termLocalList: () => ipcRenderer.invoke(IpcChannels.TermLocalList) as Promise<TermLocalSession[]>,
+  onTermLocalData: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, ev: TermLocalDataEvent): void => cb(ev)
+    ipcRenderer.on(IpcChannels.TermLocalData, listener)
+    return () => ipcRenderer.removeListener(IpcChannels.TermLocalData, listener)
+  },
+  onTermLocalExit: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, ev: TermLocalExitEvent): void => cb(ev)
+    ipcRenderer.on(IpcChannels.TermLocalExit, listener)
+    return () => ipcRenderer.removeListener(IpcChannels.TermLocalExit, listener)
   },
   reportSmoke: (payload) => {
     void ipcRenderer.send(IpcChannels.SmokeReport, payload)

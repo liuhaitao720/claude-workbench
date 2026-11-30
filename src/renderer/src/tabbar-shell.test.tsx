@@ -770,7 +770,7 @@ describe('SSH 视图下的胶囊区（1.15 / 3.4）', () => {
     expect(cap.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('Git 入口与连接状态不渲染（只留待处理计数）', () => {
+  it('Git 入口与连接状态不渲染（只留终端图标按钮与待处理计数，确认单 2.5/3.4）', () => {
     seedSsh()
     render(<TabBar />)
     expect(screen.queryByTestId('tab-git')).toBeNull()
@@ -778,7 +778,7 @@ describe('SSH 视图下的胶囊区（1.15 / 3.4）', () => {
     const ids = Array.from(screen.getByTestId('tab-capsules').querySelectorAll('[data-testid]')).map(
       (el) => el.getAttribute('data-testid')
     )
-    expect(ids).toEqual(['attention-capsule'])
+    expect(ids).toEqual(['tab-term', 'attention-capsule'])
   })
 
   it('点胶囊 = 退出 SSH 视图并打开收件箱（SSH 台留存不断 shell）；收件箱不在 SSH 视图内展开', () => {

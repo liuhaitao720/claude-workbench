@@ -743,6 +743,19 @@ const TaskRow = memo(function TaskRow({
     { label: t('tree.delete'), danger: true, onClick: () => setDeleting(true) }
   ]
 
+  // 第 2 步 W1（确认单 1.1/4.20）：终端入口——远程=上下文 SSH 终端（cd 注入保留），
+  // 本机=本机终端进任务目录（本期新增）；⋯ 与右键同源
+  const termItem: MenuItemDef =
+    connectionId !== undefined
+      ? {
+          label: t('menu.openInSsh'),
+          onClick: () => void useAppStore.getState().openSshConsole(connectionId, task.cwd)
+        }
+      : {
+          label: t('menu.openInTerm'),
+          onClick: () => void useAppStore.getState().openTermLocal(task.projectId, task.worktreePath ?? task.cwd)
+        }
+
   // v0.5①：⋯ 菜单不设「打开」——与单击任务行完全重复（v0.4.1 后单击即开+自动恢复）
   const menuItems: MenuItemDef[] = [
     stopOrResume,
@@ -750,6 +763,8 @@ const TaskRow = memo(function TaskRow({
     { label: t('tree.rename'), onClick: () => setRenaming(true) },
     { label: t('tree.setProvider'), onClick: () => setProviderOpen(true) },
     skipPerms,
+    '-',
+    termItem,
     ...tail
   ]
 
@@ -773,12 +788,8 @@ const TaskRow = memo(function TaskRow({
     { label: t('tree.rename'), onClick: () => setRenaming(true) },
     { label: t('tree.setProvider'), onClick: () => setProviderOpen(true) },
     skipPerms,
-    ...(connectionId !== undefined
-      ? ([
-          '-',
-          { label: t('menu.openInSsh'), onClick: () => void useAppStore.getState().openSshConsole(connectionId, task.cwd) }
-        ] as MenuItemDef[])
-      : []),
+    '-',
+    termItem,
     ...tail
   ]
 

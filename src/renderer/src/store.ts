@@ -205,6 +205,28 @@ const sshDataListeners = new Map<string, Set<(data: string) => void>>()
 const sshDataPending = new Map<string, string[]>()
 const SSH_DATA_PENDING_CAP = 800_000
 
+// ── 第 2 步 W1 本机终端输出分发（xterm 直写；无缓冲需求——会话随 tab 挂载订阅）──
+const termLocalDataListeners = new Map<string, Set<(data: string) => void>>()
+function emitTermLocalData(id: string, data: string): void {
+  const set = termLocalDataListeners.get(id)
+  if (set === undefined) return
+  for (const cb of set) cb(data)
+}
+export function subscribeTermLocalData(id: string, cb: (data: string) => void): () => void {
+  let set = termLocalDataListeners.get(id)
+  if (!set) {
+    set = new Set()
+    termLocalDataListeners.set(id, set)
+  }
+  set.add(cb)
+  return () => {
+    const s = termLocalDataListeners.get(id)
+    if (!s) return
+    s.delete(cb)
+    if (s.size === 0) termLocalDataListeners.delete(id)
+  }
+}
+
 export function subscribeSshData(
   connectionId: string,
   cb: (data: string) => void
@@ -504,6 +526,17 @@ export type TabSeqItem =
   | { kind: 'git' }
   | { kind: 'ssh'; connectionId: string }
   | { kind: 'ssh-empty' }
+  | { kind: 'term'; id: string }
+
+/** 第 2 步 W1 本机终端记录（renderer 镜像；确认单 2.3 每项目单实例） */
+export interface TermLocalRecord {
+  id: string
+  projectId: string
+  cwd: string
+  shell: string
+  status: 'running' | 'exited'
+  exitCode: number | null
+}
 
 /**
  * TabBar 渲染的 tab 逐项镜像（顺序与出现条件一致，见 components/TabBar.tsx）：
@@ -515,13 +548,15 @@ export type TabSeqItem =
 export function selectTabSequence(
   s: Pick<
     AppState,
-    'tasks' | 'openTaskIds' | 'reviewState' | 'gitPanel' | 'sshOpenCids' | 'sshConsoleCid' | 'sshActive'
+    'tasks' | 'openTaskIds' | 'reviewState' | 'gitPanel' | 'sshOpenCids' | 'sshConsoleCid' | 'sshActive' | 'termLocals'
   >
 ): TabSeqItem[] {
   const seq: TabSeqItem[] = []
   for (const taskId of s.openTaskIds) {
     if (s.tasks.some((t) => t.id === taskId)) seq.push({ kind: 'task', taskId })
   }
+  // 第 2 步 W1（确认单 2.4）：本机终端 tab 插任务与 Git 之间
+  for (const t of s.termLocals) seq.push({ kind: 'term', id: t.id })
   if (s.reviewState !== null || s.gitPanel !== null) seq.push({ kind: 'git' })
   for (const connectionId of s.sshOpenCids) seq.push({ kind: 'ssh', connectionId })
   if (s.sshOpenCids.length === 0 && (s.sshConsoleCid !== null || s.sshActive)) {
@@ -536,7 +571,7 @@ export function selectTabSequence(
  * 同一个合并 tab）；再次 activeTaskId 对应的任务 tab。推断不出返回 -1。
  */
 function currentTabIndex(
-  s: Pick<AppState, 'activeTaskId' | 'reviewActive' | 'gitActive' | 'sshActive' | 'sshConsoleCid'>,
+  s: Pick<AppState, 'activeTaskId' | 'reviewActive' | 'gitActive' | 'sshActive' | 'sshConsoleCid' | 'activeTermLocalId'>,
   seq: TabSeqItem[]
 ): number {
   if (s.sshActive) {
@@ -548,11 +583,37 @@ function currentTabIndex(
     const git = seq.findIndex((x) => x.kind === 'git')
     if (git >= 0) return git
   }
+  if (s.activeTermLocalId !== null) {
+    const term = seq.findIndex((x) => x.kind === 'term' && x.id === s.activeTermLocalId)
+    if (term >= 0) return term
+  }
   if (s.activeTaskId !== null) {
     const task = seq.findIndex((x) => x.kind === 'task' && x.taskId === s.activeTaskId)
     if (task >= 0) return task
   }
   return -1
+}
+
+/**
+ * 第 2 步 W1 胶囊终端按钮目标解析（确认单 2.5 / 流程 E2）：SSH 前台 → 当前连接纯 SSH 终端；
+ * 前台任务 → 本机项目=本机终端 / 远程项目=上下文 SSH 终端（任务目录）；无前台 → 选中项目同规则 →
+ * null（置灰，随 Git 解析器口径）。
+ */
+export function resolveTerminalTarget(
+  s: Pick<AppState, 'tasks' | 'activeTaskId' | 'projects' | 'selectedProjectId' | 'sshActive' | 'sshConsoleCid'>
+): { kind: 'local'; projectId: string } | { kind: 'ssh'; connectionId: string; dir?: string } | null {
+  if (s.sshActive) return s.sshConsoleCid !== null ? { kind: 'ssh', connectionId: s.sshConsoleCid } : null
+  const fromProject = (pid: string, dir?: string): { kind: 'local'; projectId: string } | { kind: 'ssh'; connectionId: string; dir?: string } | null => {
+    const p = s.projects.find((x) => x.id === pid)
+    if (p === undefined) return null
+    return p.connectionId === undefined
+      ? { kind: 'local', projectId: p.id }
+      : { kind: 'ssh', connectionId: p.connectionId, dir }
+  }
+  const task = s.tasks.find((t) => t.id === s.activeTaskId)
+  if (task !== undefined) return fromProject(task.projectId, task.worktreePath ?? task.cwd)
+  if (s.selectedProjectId !== null) return fromProject(s.selectedProjectId)
+  return null
 }
 
 /**
@@ -747,6 +808,9 @@ interface AppState {
    * 每连接一个独立 shell 会话+独立终端实例（回滚保留），切回即恢复，不重开。
    */
   sshOpenCids: string[]
+  /** 第 2 步 W1 本机终端（确认单 2.3 粒度=项目+cwd）；activeTermLocalId 非 null = 终端前台 */
+  termLocals: TermLocalRecord[]
+  activeTermLocalId: string | null
   /** v2.1.5：各连接会话是否已结束（后台台的死态不污染当前台；sshSessionDead=当前台镜像） */
   sshDeadCids: string[]
   /**
@@ -784,6 +848,11 @@ interface AppState {
   activateSshConsoleCid: (connectionId: string) => void
   /** 激活 SSH 控制台前台（虚拟 tab 点击 / Ctrl+Shift+S） */
   activateSshConsole: () => void
+  /** 第 2 步 W1 本机终端：打开（每项目+cwd 单实例，已存在则聚焦）/ 聚焦 / 关闭 / 重开 */
+  openTermLocal: (projectId: string, cwd?: string) => Promise<void>
+  activateTermLocal: (id: string) => void
+  closeTermLocal: (id: string) => Promise<void>
+  reopenTermLocal: (id: string) => Promise<void>
   /**
    * v2.1.2：进入 SSH 视图（不要求已有连接）——左侧换服务器列表、主区给空态引导。
    * 打破「零连接死锁」：纯 SSH 连接唯一创建入口在 SSH 视图侧栏，而竖条入口原先
@@ -1474,6 +1543,54 @@ export const useAppStore = create<AppState>()((set, get) => ({
       gitActive: false })
   },
 
+  // ── 第 2 步 W1 本机终端（确认单 2.1–2.6）─────────────────────────────
+  openTermLocal: async (projectId, cwdOverride) => {
+    const s = get()
+    const project = s.projects.find((p) => p.id === projectId)
+    if (project === undefined) return
+    // 2.2 缺省=项目目录；右键「任务目录」经 cwdOverride 传入——单实例粒度=项目+cwd（实现期裁决，登记 design-r1）
+    const wantCwd = cwdOverride !== undefined && cwdOverride.trim() !== '' ? cwdOverride.trim() : project.dir
+    const existing = s.termLocals.find((t) => t.projectId === projectId && t.cwd === wantCwd && t.status === 'running')
+    if (existing !== undefined) {
+      get().activateTermLocal(existing.id)
+      return
+    }
+    const session = await window.cwb.termLocalOpen(wantCwd)
+    set((st) => ({
+      termLocals: [
+        ...st.termLocals,
+        { id: session.id, projectId, cwd: session.cwd, shell: session.shell, status: 'running' as const, exitCode: null }
+      ],
+      activeTermLocalId: session.id,
+      gitActive: false,
+      reviewActive: false,
+      sshActive: false
+    }))
+  },
+  activateTermLocal: (id) => {
+    if (get().termLocals.some((t) => t.id === id)) {
+      set({ activeTermLocalId: id, gitActive: false, reviewActive: false, sshActive: false })
+    }
+  },
+  closeTermLocal: async (id) => {
+    await window.cwb.termLocalClose(id)
+    set((st) => ({
+      termLocals: st.termLocals.filter((t) => t.id !== id),
+      activeTermLocalId: st.activeTermLocalId === id ? null : st.activeTermLocalId
+    }))
+  },
+  reopenTermLocal: async (id) => {
+    const rec = get().termLocals.find((t) => t.id === id)
+    if (rec === undefined) return
+    const session = await window.cwb.termLocalOpen(rec.cwd)
+    set((st) => ({
+      termLocals: st.termLocals.map((t) =>
+        t.id === id ? { ...t, id: session.id, shell: session.shell, status: 'running' as const, exitCode: null } : t
+      ),
+      activeTermLocalId: session.id
+    }))
+  },
+
   activateSshConsoleCid: (connectionId) => {
     const s = get()
     if (!s.sshOpenCids.includes(connectionId)) return
@@ -1791,6 +1908,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   sshActive: false,
   sshSessionDead: false,
   sshOpenCids: [],
+  termLocals: [],
+  activeTermLocalId: null,
   sshDeadCids: [],
   sshBootVeiling: [],
   sshBootOkCids: [],
@@ -1837,6 +1956,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       reviewActive: false,
       gitActive: false,
       sshActive: false,
+      activeTermLocalId: null,
       recentTaskIds: pushRecent(s.recentTaskIds, taskId) // v2.3.0：会话内 MRU
     })),
 
@@ -2079,6 +2199,15 @@ export function initListeners(): () => void {
       useAppStore.setState({ sshDeadCids: dead })
     }
   })
+  // 第 2 步 W1 本机终端：输出分发 + 退出落地（exited 留 tab 显示「已退出·Enter 重开」，3.2）
+  const offTermData = window.cwb.onTermLocalData((e) => emitTermLocalData(e.id, e.data))
+  const offTermExit = window.cwb.onTermLocalExit((e) => {
+    useAppStore.setState((st) => ({
+      termLocals: st.termLocals.map((t) =>
+        t.id === e.id ? { ...t, status: 'exited' as const, exitCode: e.exitCode } : t
+      )
+    }))
+  })
   // v2.3.0 注意力与效率：hook 级注意力事件落库；系统通知点击 → 落点（S1a）；
   // 发送失败 → 应用内提示（1.31：只在 Notification 的 failed 事件时补一条，留元数据痕）
   const offAttention = window.cwb.onTaskAttention?.((e) => {
@@ -2112,6 +2241,8 @@ export function initListeners(): () => void {
   reportForeground(useAppStore.getState())
   return () => {
     offPty()
+    offTermData()
+    offTermExit()
     offTask()
     offActivity()
     offConnState()

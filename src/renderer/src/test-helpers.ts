@@ -23,6 +23,8 @@ import type { ConnectionTestResult,
   ReviewHintEvent,
   SkillInfo,
   SshClosedEvent,
+  TermLocalDataEvent,
+  TermLocalExitEvent,
   SshDataEvent,
   SkillMarketEntry,
   SkillMarketplaceInfo,
@@ -168,6 +170,8 @@ const answerStateCbs: Array<(e: AnswerRuntimeState) => void> = []
 /** v2.1.0 SSH 纯终端回调捕获 */
 const sshDataCallbacks: Array<(e: SshDataEvent) => void> = []
 const sshClosedCallbacks: Array<(e: SshClosedEvent) => void> = []
+const termLocalDataCallbacks: Array<(e: TermLocalDataEvent) => void> = []
+const termLocalExitCallbacks: Array<(e: TermLocalExitEvent) => void> = []
 
 export function installCwbMock(
   opts: {
@@ -538,6 +542,27 @@ export function installCwbMock(
     }),
     onSshClosed: vi.fn((cb: (e: SshClosedEvent) => void) => {
       sshClosedCallbacks.push(cb)
+      return () => {}
+    }),
+    // 第 2 步 W1 本机终端 mock（会话表由用例经 termLocalList 覆写时自行维护）
+    termLocalOpen: vi.fn(async (cwd: string) => ({
+      id: 'tl-mock',
+      pid: 4321,
+      shell: '/bin/bash',
+      cwd,
+      alive: true,
+      exitCode: null
+    })),
+    termLocalWrite: vi.fn(),
+    termLocalResize: vi.fn(),
+    termLocalClose: vi.fn(async () => undefined),
+    termLocalList: vi.fn(async () => []),
+    onTermLocalData: vi.fn((cb: (e: TermLocalDataEvent) => void) => {
+      termLocalDataCallbacks.push(cb)
+      return () => {}
+    }),
+    onTermLocalExit: vi.fn((cb: (e: TermLocalExitEvent) => void) => {
+      termLocalExitCallbacks.push(cb)
       return () => {}
     }),
     reportSmoke: vi.fn()

@@ -13,7 +13,7 @@
  */
 
 import type { MessageKey } from './i18n'
-import { useAppStore } from './store'
+import { resolveTerminalTarget, useAppStore } from './store'
 
 /** 条目在哪个域分发：terminal = 终端白名单（xterm 自定义按键处理器）；page = window 冒泡监听 */
 export type ShortcutScope = 'terminal' | 'page' | 'both'
@@ -242,6 +242,26 @@ export const SHORTCUTS: readonly ShortcutEntry[] = [
     },
     skipWhenTyping: true,
     run: toggleGitWorkbench
+  },
+  {
+    id: 'open-terminal',
+    combo: 'Ctrl+Shift+T',
+    scope: 'page',
+    labelKey: 'term.open',
+    match: (ev) => ctrlShift(ev) && is(ev, 't', 'KeyT'),
+    // 确认单 1.4：候选键待 W5 真机实测（与 TUI 冲突则退候选键）；无解析目标时什么都不做（同 Git 口径）
+    when: () => {
+      const s = useAppStore.getState()
+      return pageShortcutsOn() && resolveTerminalTarget(s) !== null
+    },
+    skipWhenTyping: true,
+    run: () => {
+      const s = useAppStore.getState()
+      const target = resolveTerminalTarget(s)
+      if (target === null) return
+      if (target.kind === 'local') void s.openTermLocal(target.projectId)
+      else void s.openSshConsole(target.connectionId, target.dir)
+    }
   },
   {
     id: 'ssh-view',

@@ -234,8 +234,8 @@ describe('v2.1.1 目录跟随与任务上下文直达', () => {
 
   it('任务上下文打开：就绪门——open 后不立即注入，提示符拍到达即注入 cd+PROMPT_COMMAND；面板直达项目目录', async () => {
     const api = await renderApp()
-    // tRun（远程任务 active）→ 竖条 SSH：开门等提示符，再注入 cd /home/dev/r + OSC7 钩子
-    fireEvent.click(screen.getByTestId('btn-ssh-rail'))
+    // tRun（远程任务 active）→ 胶囊终端（上下文入口，第 2 步 W2 起竖条=纯 SSH）：开门等提示符，再注入 cd /home/dev/r + OSC7 钩子
+    fireEvent.click(screen.getByTestId('tab-term'))
     await waitFor(() => expect(useAppStore.getState().sshConsoleCid).toBe('c1'))
     await act(async () => {}) // openSshShell 已决、就绪门已挂
     const emit = vi.mocked(api.onSshData).mock.calls[0]?.[0]
@@ -334,7 +334,7 @@ describe('v2.1.2 ③ bootstrap 就绪门（修「打开即缓冲区打印、需 
 
   it('重开分支：dead 后再 open → closeSshShell+重新开门，提示符后注入恰好一次（幂等）', async () => {
     const api = await renderApp()
-    fireEvent.click(screen.getByTestId('btn-ssh-rail'))
+    fireEvent.click(screen.getByTestId('tab-term'))
     await waitFor(() => expect(useAppStore.getState().sshConsoleCid).toBe('c1'))
     await act(async () => {})
     const emit = vi.mocked(api.onSshData).mock.calls[0]?.[0]
@@ -372,7 +372,7 @@ describe('v2.1.2 ③ bootstrap 就绪门（修「打开即缓冲区打印、需 
 
   it('换连接不撤其他台：A 首拍后切 B → A 的就绪门仍在，注入只落 A 的台（不串 B）', async () => {
     const api = await renderApp()
-    fireEvent.click(screen.getByTestId('btn-ssh-rail'))
+    fireEvent.click(screen.getByTestId('tab-term'))
     await waitFor(() => expect(useAppStore.getState().sshConsoleCid).toBe('c1'))
     await act(async () => {})
     const emit = vi.mocked(api.onSshData).mock.calls[0]?.[0]
@@ -554,8 +554,8 @@ describe('v2.2.1 定向开台引导幕布 + 面板直达（脚本回显不可见
 
   it('幕布时序：开台即挂 → 注入期可见 → OSC 7 回执揭幕并记成功（失败/超时路径不记）', async () => {
     const api = await renderApp()
-    // tRun（远程任务 active）→ 竖条 SSH = 定向开台（wantDir=/home/dev/r）→ 幕布挂
-    fireEvent.click(screen.getByTestId('btn-ssh-rail'))
+    // tRun（远程任务 active）→ 胶囊终端 = 定向开台（wantDir=/home/dev/r；竖条自 W2 起=纯 SSH）→ 幕布挂
+    fireEvent.click(screen.getByTestId('tab-term'))
     await waitFor(() => expect(useAppStore.getState().sshBootVeiling).toContain('c1'))
     expect(screen.getByTestId('ssh-boot-veil-c1')).toBeDefined()
     await act(async () => {}) // openSshShell 已决、就绪门已挂
@@ -594,7 +594,7 @@ describe('v2.2.1 定向开台引导幕布 + 面板直达（脚本回显不可见
       path: p ?? '/home/dev',
       entries: []
     }))
-    fireEvent.click(screen.getByTestId('btn-ssh-rail'))
+    fireEvent.click(screen.getByTestId('tab-term'))
     await waitFor(() =>
       expect(api.listRemoteFiles).toHaveBeenCalledWith('c1', '/home/dev/r')
     )

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { initListeners, useAppStore } from './store'
 import { ProjectSidebar } from './components/ProjectSidebar'
@@ -94,46 +94,9 @@ export function App() {
   const settingsOpen = useAppStore((s) => s.settingsOpen)
   // v2.1.2 ①：SSH 视图分治——sshActive 时左侧整栏换「SSH 服务器」列表（零项目元素）
   const sshActive = useAppStore((s) => s.sshActive)
-  /**
-   * v2.1.1 SSH 竖条/快捷键目标与定位：当前任务所属远程项目（shell cd 注入 +
-   * 文件面板直达其工作目录，worktree 任务带 worktree 路径）→ 已连接 → 首个。
-   * v2.1.2：零连接不再空转——进 SSH 视图空态（引导新建纯 SSH 连接）。
-   */
-  const openSshFromContext = (): Promise<void> => {
-    const st = useAppStore.getState()
-    const task = st.tasks.find((x) => x.id === st.activeTaskId)
-    const project = task !== undefined ? st.projects.find((p) => p.id === task.projectId) : undefined
-    if (task !== undefined && project?.connectionId !== undefined) {
-      return st.openSshConsole(project.connectionId, task.worktreePath ?? task.cwd)
-    }
-    const target =
-      st.connections.find((c) => st.connectionStates[c.id]?.state === 'connected')?.id ??
-      st.connections[0]?.id
-    if (target === undefined) {
-      st.openSshView()
-      return Promise.resolve()
-    }
-    return st.openSshConsole(target)
-  }
-  /** 竖条按钮用——ref 防每渲染重建闭包过期（v2.3.0 起 Ctrl+Shift+S 走快捷键注册表，不再有 effect 消费它） */
-  const openSshFromContextRef = useRef(openSshFromContext)
-  openSshFromContextRef.current = openSshFromContext
 
   // v2.0.3 审查竖条入口目标：当前任务的项目（git——worktree 任务带 worktree 目录）
-  // 优先，回落选中项目；两者皆非 git 则不显示
   const activeTaskId = useAppStore((s) => s.activeTaskId)
-  const tasks = useAppStore((s) => s.tasks)
-  const selectedProjectId = useAppStore((s) => s.selectedProjectId)
-  const reviewEntry = useMemo(() => {
-    const task = tasks.find((x) => x.id === activeTaskId)
-    const byTask =
-      task !== undefined ? projects.find((p) => p.id === task.projectId && p.isGit) : undefined
-    if (byTask !== undefined && task !== undefined) {
-      return { projectId: byTask.id, cwd: task.worktreePath ?? task.cwd }
-    }
-    const bySel = projects.find((p) => p.id === selectedProjectId && p.isGit)
-    return bySel !== undefined ? { projectId: bySel.id, cwd: bySel.dir } : null
-  }, [activeTaskId, tasks, projects, selectedProjectId])
   // S6（6.7=A）：连接流程触发 needInstall 时的 server 安装/升级确认弹窗
   const pendingServerInstall = useAppStore((s) => s.pendingServerInstall)
   // v2.3.0（6.7）：引导卡只在主区前台是任务区时显示
@@ -202,33 +165,27 @@ export function App() {
         <SurfaceBoundary variant="terminal" resetKey={activeTaskId}>
           <TerminalPanel />
         </SurfaceBoundary>
-        {/* v2.0.3 右缘竖条：审查改动常驻入口（此前仅项目菜单⋯/快捷键/AI 完成 toast，
-            用户实测「看不见进入方式」）+ 远程文件入口。任务窗口上下文优先：审查=当前
-            任务的项目（worktree 任务带 worktree 目录）；文件面板=直达该任务项目工作目录 */}
+        {/* 第 2 步 W2（确认单 1.1/6.5）：竖条仅留纯 SSH 入口——openSshConsole 不带 dir：
+            无 cd 注入、不触发 needInstall、不写任务上下文；Git 按钮本期移除
+            （常驻入口=胶囊 / Ctrl+Shift+D / 命令面板 / tab）。v2.1.2：零连接常驻——
+            点击进 SSH 视图空态（纯 SSH 创建唯一入口） */}
         <div className="rail-stack">
-          {/* v2.1.1 SSH 纯终端入口：任务上下文优先（当前任务所属远程项目——shell cd
-              注入 + 文件面板直达其工作目录）；无任务回落已连接/首个连接。
-              v2.1.2：无条件常驻——零连接点击进 SSH 视图空态（纯 SSH 创建唯一入口） */}
           <button
             type="button"
             className="files-rail-toggle"
             title={t('ssh.railToggleTitle')}
             data-testid="btn-ssh-rail"
-            onClick={() => void openSshFromContextRef.current()}
+            onClick={() => {
+              const st = useAppStore.getState()
+              const target =
+                st.connections.find((c) => st.connectionStates[c.id]?.state === 'connected')?.id ??
+                st.connections[0]?.id
+              if (target === undefined) st.openSshView()
+              else void st.openSshConsole(target)
+            }}
           >
             {t('ssh.railToggle')}
           </button>
-          {reviewEntry !== null && (
-            <button
-              type="button"
-              className="files-rail-toggle"
-              title={t('review.railToggleTitle')}
-              data-testid="btn-review-rail"
-              onClick={() => useAppStore.getState().openGitPanel(reviewEntry.projectId)}
-            >
-              {t('review.railToggle')}
-            </button>
-          )}
         </div>
         </div>
       </div>

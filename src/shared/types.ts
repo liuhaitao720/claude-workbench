@@ -319,6 +319,28 @@ export interface SshClosedEvent {
   connectionId: string
 }
 
+/** 第 2 步 W1 本机终端会话（term-local.* 通道组 DTO；确认单 2.1/2.2/2.6） */
+export interface TermLocalSession {
+  id: string
+  pid: number
+  shell: string
+  cwd: string
+  alive: boolean
+  exitCode: number | null
+}
+
+/** 第 2 步 W1 本机终端输出事件（main→renderer） */
+export interface TermLocalDataEvent {
+  id: string
+  data: string
+}
+
+/** 第 2 步 W1 本机终端退出事件（main→renderer） */
+export interface TermLocalExitEvent {
+  id: string
+  exitCode: number
+}
+
 /** 任务结束审查提示事件（main→renderer；每项目 10 分钟节流一次） */
 export interface ReviewHintEvent {
   projectId: string
@@ -1201,5 +1223,14 @@ export interface CWBApi {
   onSshData(cb: (e: SshDataEvent) => void): Unsubscribe
   /** 会话结束订阅 */
   onSshClosed(cb: (e: SshClosedEvent) => void): Unsubscribe
+  /** 第 2 步 W1 本机终端：打开（cwd=项目目录，2.2）返回会话 */
+  termLocalOpen(cwd: string): Promise<TermLocalSession>
+  termLocalWrite(id: string, data: string): void
+  termLocalResize(id: string, cols: number, rows: number): void
+  termLocalClose(id: string): Promise<void>
+  /** 存活会话清单（关闭确认列进程，2.6） */
+  termLocalList(): Promise<TermLocalSession[]>
+  onTermLocalData(cb: (e: TermLocalDataEvent) => void): Unsubscribe
+  onTermLocalExit(cb: (e: TermLocalExitEvent) => void): Unsubscribe
   reportSmoke(payload: string): void
 }

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
 import type { ConnectionRuntimeState, TaskRecord } from '../../../shared/types'
-import { selectPendingTasks, selectTabSequence, useAppStore } from '../store'
-import type { TabSeqItem } from '../store'
+import { resolveTerminalTarget, selectPendingTasks, selectTabSequence, useAppStore } from '../store'
+import type { TabSeqItem, TermLocalRecord } from '../store'
 import { useI18n } from '../i18n'
 import { beginTabStripNavigation, endTabStripNavigation } from '../hooks/tab-strip-nav'
 import { AttentionInbox } from './AttentionInbox'
+import { CloseTerminalDialog } from './CloseTerminalDialog'
 import { openGitWorkbench, resolveGitWorkbenchTarget } from './CommandPalette'
 import { SurfaceBoundary } from './ErrorBoundary'
 import { Icon } from './icons'
@@ -76,6 +77,9 @@ export function TabBar() {
   const reviewActive = useAppStore((s) => s.reviewActive)
   const gitPanel = useAppStore((s) => s.gitPanel)
   const gitActive = useAppStore((s) => s.gitActive)
+  const termLocals = useAppStore((s) => s.termLocals)
+  const termById = useMemo(() => new Map(termLocals.map((t) => [t.id, t])), [termLocals])
+  const [closeConfirmId, setCloseConfirmId] = useState<string | null>(null)
   const sshConsoleCid = useAppStore((s) => s.sshConsoleCid)
   const sshActive = useAppStore((s) => s.sshActive)
   const sshOpenCids = useAppStore((s) => s.sshOpenCids)
@@ -94,9 +98,10 @@ export function TabBar() {
         gitPanel,
         sshOpenCids,
         sshConsoleCid,
-        sshActive
+        sshActive,
+        termLocals
       }),
-    [tasks, openTaskIds, reviewState, gitPanel, sshOpenCids, sshConsoleCid, sshActive]
+    [tasks, openTaskIds, reviewState, gitPanel, sshOpenCids, sshConsoleCid, sshActive, termLocals]
   )
   const pendingCount = useMemo(
     () => selectPendingTasks({ tasks, activityMap, attention, answerPendings }).length,
@@ -198,6 +203,19 @@ export function TabBar() {
               )
             }
             if (item.kind === 'git') return <GitTab key="git" {...shell(i)} onKeyDown={onTabKeyDown} />
+            if (item.kind === 'term') {
+              const rec = termById.get(item.id)
+              if (rec === undefined) return null
+              return (
+                <TermTab
+                  key={item.id}
+                  record={rec}
+                  onRequestClose={(tid) => setCloseConfirmId(tid)}
+                  {...shell(i)}
+                  onKeyDown={onTabKeyDown}
+                />
+              )
+            }
             if (item.kind === 'ssh') {
               return (
                 <SshTab
@@ -228,6 +246,12 @@ export function TabBar() {
       </SurfaceBoundary>
       {/* 待处理收件箱：自带入 Esc 栈与错误边界，经 portal 挂 body（层级 160，契约 C-13）；关闭时返回 null */}
       <AttentionInbox triggerRef={capsuleRef} />
+      {closeConfirmId !== null && termById.get(closeConfirmId) !== undefined && (
+        <CloseTerminalDialog
+          record={termById.get(closeConfirmId) as TermLocalRecord}
+          onDismiss={() => setCloseConfirmId(null)}
+        />
+      )}
     </div>
   )
 }
@@ -299,6 +323,16 @@ function CapsuleZone({ pendingCount, inboxOpen, sshActive, capsuleRef }: Capsule
     openGitWorkbench(useAppStore.getState())
   }
 
+  // 第 2 步 W1（确认单 2.5 / E2）：终端按钮目标解析——SSH 前台=纯 SSH；前台任务=本机/上下文；无前台=选中项目→置灰
+  const sshConsoleCid = useAppStore((s) => s.sshConsoleCid)
+  const termTarget = resolveTerminalTarget({ tasks, activeTaskId, projects, selectedProjectId, sshActive, sshConsoleCid })
+  const onTermClick = (): void => {
+    if (termTarget === null) return
+    const s = useAppStore.getState()
+    if (termTarget.kind === 'local') void s.openTermLocal(termTarget.projectId)
+    else void s.openSshConsole(termTarget.connectionId, termTarget.dir)
+  }
+
   const onCapsuleClick = (): void => {
     const s = useAppStore.getState()
     if (s.sshActive) {
@@ -328,6 +362,19 @@ function CapsuleZone({ pendingCount, inboxOpen, sshActive, capsuleRef }: Capsule
           <span className="tab-cap-text">{tr('tab.gitButton')}</span>
         </button>
       )}
+      {/* 第 2 步 W1（确认单 2.5 / 1.2）：终端按钮在 Git 之后；SSH 前台=当前连接纯 SSH，只留图标 */}
+      <button
+        type="button"
+        className="tab-cap-btn"
+        data-testid="tab-term"
+        title={tr('term.capTitle')}
+        aria-label={tr('term.capTitle')}
+        aria-disabled={termTarget === null || undefined}
+        onClick={onTermClick}
+      >
+        <Icon name="terminal" size={14} />
+        {!sshActive && <span className="tab-cap-text">{tr('term.capButton')}</span>}
+      </button>
       {!sshActive && scope !== null && (
         <span
           className="tab-cap-conn"
@@ -578,6 +625,67 @@ function SshEmptyTab({ index, selected, tabbable, onKeyDown }: TabShellProps) {
         onClick={(e) => {
           e.stopPropagation()
           useAppStore.getState().closeSshConsole()
+        }}
+      >
+        ×
+      </button>
+    </div>
+  )
+}
+
+/**
+ * 第 2 步 W1 本机终端 tab（确认单 2.3/2.4/3.2）：两级名「项目 › 终端」；状态点 running=绿/exited=灰环；
+ * × 关闭：running → 关闭确认（2.6），exited → 直接关。键盘 roving tabindex 与方向键同任务 tab。
+ */
+function TermTab({
+  record,
+  onRequestClose,
+  index,
+  selected,
+  tabbable,
+  onKeyDown
+}: TabShellProps & { record: TermLocalRecord; onRequestClose: (id: string) => void }) {
+  const tr = useI18n()
+  const projects = useAppStore((s) => s.projects)
+  const activate = useAppStore((s) => s.activateTermLocal)
+  const close = useAppStore((s) => s.closeTermLocal)
+  const projectName = projects.find((p) => p.id === record.projectId)?.name
+  const label = projectName !== undefined ? `${projectName}-${tr('term.tabSuffix')}` : tr('term.tabSuffix')
+  return (
+    <div
+      role="tab"
+      aria-selected={selected}
+      className={selected ? 'tab task-tab active' : 'tab task-tab'}
+      data-testid="term-tab"
+      data-term-id={record.id}
+      data-seq-index={index}
+      tabIndex={tabbable ? 0 : -1}
+      onClick={() => activate(record.id)}
+      onKeyDown={onKeyDown}
+      title={label}
+      aria-label={label}
+    >
+      <span className="status-dot" data-visual={record.status === 'running' ? 'idle' : 'exited'} aria-hidden="true" />
+      <span className="tab-name">
+        {projectName !== undefined && (
+          <>
+            <span className="tab-proj">{projectName}</span>
+            <span className="tab-sep2" aria-hidden="true">
+              ›
+            </span>
+          </>
+        )}
+        <span className="tab-task">{tr('term.tabSuffix')}</span>
+      </span>
+      <button
+        type="button"
+        className="tab-close"
+        title={tr('tab.close')}
+        aria-label={tr('tab.close')}
+        onClick={(e) => {
+          e.stopPropagation()
+          if (record.status === 'running') onRequestClose(record.id)
+          else void close(record.id)
         }}
       >
         ×

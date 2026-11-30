@@ -34,9 +34,18 @@ async function openPanel(api: ReturnType<typeof installCwbMock>): Promise<HTMLEl
   // v2.1.1：远程文件面板只活在 SSH 终端下半区——经 SSH 竖条打开（任务上下文
   // tRun → shell cd 注入 + 面板直达 /home/dev）
   act(() => {
-    useAppStore.setState({ filesTargetConn: null, sshConsoleCid: null, sshActive: false, sshFollowDir: null, sshOpenCids: [], sshDeadCids: [] })
+    useAppStore.setState({
+      filesTargetConn: null,
+      sshConsoleCid: null,
+      sshActive: false,
+      sshFollowDir: null,
+      sshOpenCids: [],
+      sshDeadCids: [],
+      activeTaskId: 'tr'
+    })
   })
-  fireEvent.click(await screen.findByRole('button', { name: 'SSH 终端' }))
+  // 第 2 步 W2：竖条=纯 SSH（无 dir）；任务上下文定向开台经胶囊终端按钮（确认单 1.1/2.5）
+  fireEvent.click(await screen.findByTestId('tab-term'))
   const panel = await screen.findByTestId('files-panel')
   await waitFor(() => expect(api.listRemoteFiles).toHaveBeenCalledWith('c1', '/home/dev'))
   return panel

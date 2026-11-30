@@ -308,7 +308,7 @@ const pLocal = makeProject({ id: 'pl', name: 'LocalProj', dir: 'D:\\local', isGi
 /** 远程项目的目录与任务的 cwd 刻意不同：用来分辨「定向到任务目录」还是「定向到项目目录」 */
 const pRemote = makeProject({ id: 'pr', name: 'RemoteProj', dir: '/home/dev/app', connectionId: 'c1' })
 const c1 = makeConnection({ id: 'c1', name: 'UBUNTU-VM', host: '192.0.2.128', user: 'dev' })
-const SSH_ITEM = '在 SSH 终端中打开（任务目录）'
+const TERM_ITEM = '在终端中打开（任务目录）'
 const OPEN_ITEM = '打开 / 切换到此任务'
 
 let api: CwbApiMock
@@ -449,7 +449,7 @@ describe('任务行右键菜单（4.20 / 4.22 / 4.23）', () => {
       ]
     })
     renderTree()
-    // 本机任务：没有 SSH 项（阳性对照：其余项齐全，不是菜单没开出来）
+    // 第 2 步 W1：本机任务也有终端项（本机终端进任务目录；⋯ 与右键同源，4.20 口径不变）
     const local = entries(contextMenuOn(taskRow('t3l')))
     expect(local).toEqual([
       OPEN_ITEM,
@@ -457,6 +457,8 @@ describe('任务行右键菜单（4.20 / 4.22 / 4.23）', () => {
       '重命名',
       '模型服务…',
       '跳过权限确认：关（点击开启）',
+      '-',
+      TERM_ITEM,
       '复制 sessionId',
       '-',
       '删除'
@@ -472,12 +474,12 @@ describe('任务行右键菜单（4.20 / 4.22 / 4.23）', () => {
       '模型服务…',
       '跳过权限确认：关（点击开启）',
       '-',
-      SSH_ITEM,
+      TERM_ITEM,
       '复制 sessionId',
       '-',
       '删除'
     ])
-    fireEvent.click(within(menu).getByRole('menuitem', { name: SSH_ITEM }))
+    fireEvent.click(within(menu).getByRole('menuitem', { name: TERM_ITEM }))
     await waitFor(() => expect(api.openSshShell).toHaveBeenCalledWith('c1'))
     expect(useAppStore.getState().sshConsoleCid).toBe('c1')
     expect(useAppStore.getState().sshActive).toBe(true)
@@ -488,6 +490,11 @@ describe('任务行右键菜单（4.20 / 4.22 / 4.23）', () => {
       source: 'explicit'
     })
     await act(async () => {}) // 冲掉 openSshConsole 的异步收尾
+    // 本机任务点击 = 开本机终端（任务目录；worktree 优先，此处无 worktree 取 cwd 缺省）
+    const lmenu2 = contextMenuOn(taskRow('t3l'))
+    fireEvent.click(within(lmenu2).getByRole('menuitem', { name: TERM_ITEM }))
+    await waitFor(() => expect(api.termLocalOpen).toHaveBeenCalledWith('D:\\proj-1'))
+    expect(useAppStore.getState().activeTermLocalId).toBe('tl-mock')
   })
 
   it('INPUT 上的 contextmenu 不拦截（4.23）：重命名输入框里右键保留系统文本菜单；行的其它区域照常弹菜单', () => {

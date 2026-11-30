@@ -92,6 +92,7 @@ import { createModelsProbe, type ModelsProbeResult } from './provider-models'
 import { createLocalProxy, type LocalProxyHandle } from './local-proxy'
 import { mainLanguage, setMainLanguage } from './language'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
+import { TermLocalManager, type TermLocalSession } from './term-local'
 import type { PtyBackend } from './pty-backend'
 import { RemotePtyHub } from './remote-pty'
 import {
@@ -299,6 +300,8 @@ export interface AppContext {
    * 通道面零改动（4.1=A：PtyWrite/PtyResize 等经此自动路由）。
    */
   readonly pty: PtyBackend
+  /** 第 2 步 W1 本机终端后端（term-local.* 通道组；确认单 2.1/2.2/2.6；7.2 命名空间自洽） */
+  readonly termLocal: TermLocalManager
   /** 任务活动裁决器 + hooks HTTP 接收端（v3.2；ptyWrite Esc 检测等经此消费） */
   readonly activity: TaskActivityHandle
   /** v0.5③ skill 扫描/导入/移除（回收站） */
@@ -750,6 +753,12 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
   const localPty = new PtyManager({
     onData: ptyOnData,
     onExit: ptyOnExit
+  })
+
+  // 第 2 步 W1 本机终端：独立 manager（不走任务 PTY 链路；不写任务上下文，6.5 同族约束）
+  const termLocal = new TermLocalManager({
+    onData: (id, data) => broadcast(IpcChannels.TermLocalData, { id, data }),
+    onExit: (id, exitCode) => broadcast(IpcChannels.TermLocalExit, { id, exitCode })
   })
 
   // S4 远程 PTY 枢纽：per-connection RemotePtyManager（协议帧生命周期）+ hooks
@@ -1704,6 +1713,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     projects,
     tasks,
     pty,
+    termLocal,
     activity,
     skills,
     cli,
@@ -2317,6 +2327,23 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     const c = asCid(cid)
     if (c !== undefined) closeSshShellOf(c)
   })
+
+  // ── 第 2 步 W1 本机终端（term-local.*；确认单 2.1/2.2/2.6）─────────────
+  ipcMain.handle(IpcChannels.TermLocalOpen, (_e, cwd: unknown): TermLocalSession =>
+    ctx.termLocal.open(typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : process.cwd())
+  )
+  ipcMain.on(IpcChannels.TermLocalWrite, (_e, id: unknown, data: unknown) => {
+    if (typeof id === 'string' && typeof data === 'string') ctx.termLocal.write(id, data)
+  })
+  ipcMain.on(IpcChannels.TermLocalResize, (_e, id: unknown, cols: unknown, rows: unknown) => {
+    if (typeof id === 'string' && typeof cols === 'number' && typeof rows === 'number') {
+      ctx.termLocal.resize(id, cols, rows)
+    }
+  })
+  ipcMain.handle(IpcChannels.TermLocalClose, (_e, id: unknown) => {
+    if (typeof id === 'string') ctx.termLocal.close(id)
+  })
+  ipcMain.handle(IpcChannels.TermLocalList, (): TermLocalSession[] => ctx.termLocal.list())
 
   // v0.9 S13 会话导入（addProject 已自动调用；此为项目菜单手动触发/重扫入口）
   ipcMain.handle(IpcChannels.TasksImportFromSessions, (_e, projectId: string) =>
