@@ -359,7 +359,7 @@ const S: FileKey = 'base'
 const TAB = col(S, '.tab') // .tab-close 的「×」没有自己的 color，继承 .tab
 const PANEL = back(S, '.tabbar')
 const TAB_ACTIVE = back(S, '.tab.active')
-const TAB_AWAIT = back('tabbar', '.tab.task-tab.awaiting')
+const TAB_AWAIT = back('tabbar', '.tab.task-tab.awaiting:not(.active)') // 2026-11-30：红底只给非活动待答复 tab
 const CAP = back('tabbar', '.tab-cap')
 const INBOX = back('tabbar', '.inbox')
 const INBOX_SEL = back('tabbar', ".inbox-row[aria-selected='true']")
@@ -390,8 +390,9 @@ const PAIRS: readonly Pair[] = [
   P('text', 'TAB 任务名（非活动）', col('tabbar', '.tab-task'), PANEL),
   P('text', 'TAB 任务名（活动）', col('tabbar', '.tab.task-tab.active .tab-task'), TAB_ACTIVE),
   P('text', 'TAB 任务名（待答复、非活动）', col('tabbar', '.tab-task'), TAB_AWAIT),
-  P('text', 'TAB 任务名（待答复、活动）', col('tabbar', '.tab.task-tab.active .tab-task'), TAB_AWAIT),
+  P('text', 'TAB 任务名（待答复、活动）', col('tabbar', '.tab.task-tab.active .tab-task'), TAB_ACTIVE),
   P('text', 'TAB「待答复」文字', col('tabbar', '.tab-await-label'), TAB_AWAIT),
+  P('text', 'TAB「待答复」文字（活动）', col('tabbar', '.tab.task-tab.active .tab-await-label'), TAB_ACTIVE),
   P('decorative', 'TAB 项目与任务名的分隔「›」（aria-hidden，纯装饰）', col('tabbar', '.tab-sep2'), PANEL),
   P('decorative', 'TAB 分隔「›」（活动）', col('tabbar', '.tab-sep2'), TAB_ACTIVE),
   P('decorative', 'TAB 分隔「›」（待答复）', col('tabbar', '.tab-sep2'), TAB_AWAIT),
@@ -505,7 +506,8 @@ const DOT_GAPS: readonly { where: string; theme: Theme; floor: number; why: stri
   { where: 'CAP 圆点 断连（空心环）', theme: 'light', floor: 2.5, why: '浅色 --dot-gray 对 --bg-sel' },
   { where: 'DOT 待答复圆面 / 悬停行', theme: 'light', floor: 2.9, why: '浅色 --dot-await 对 --bg-hover（S6a 报备项）' },
   { where: 'DOT 待答复圆面 / 活动行', theme: 'light', floor: 2.9, why: '浅色 --dot-await 对 --bg-active-row（S6a 报备项）' },
-  { where: 'DOT 待答复圆面 / 选中行', theme: 'light', floor: 2.8, why: '浅色 --dot-await 对 --bg-sel' }
+  { where: 'DOT 待答复圆面 / 选中行', theme: 'light', floor: 2.8, why: '浅色 --dot-await 对 --bg-sel' },
+  { where: 'DOT 待答复圆面 / 活动 tab', theme: 'light', floor: 2.8, why: '浅色 --dot-await 对 --bg-sel（2026-11-30 活动底 --bg-app→--bg-sel，与选中行同组合；待答复另有红条/文字/形内白感叹号三个冗余通道）' }
 ]
 
 describe('对比度（6.8）：解析两套令牌，按真实的前景 / 背景出处实测', () => {

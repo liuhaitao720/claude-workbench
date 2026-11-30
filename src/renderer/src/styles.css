@@ -1005,7 +1005,10 @@ button {
 }
 
 .tab.active {
-  background: var(--bg-app);
+  /* v2.3.0 真机验收（2026-11-30）：--bg-app 与栏底 --bg-panel 深色仅差约 5/255，活动态不明显；
+     改 --bg-sel（深 #2b2d36 / 浅 #dee2ea），两主题都与栏底明显区分。背景通道=活动/非活动，
+     红色通道=待答复（见 tabbar-shell.css：红底只给非活动待答复 tab） */
+  background: var(--bg-sel);
   color: var(--text-max);
   box-shadow: inset 0 2px 0 var(--accent);
 }

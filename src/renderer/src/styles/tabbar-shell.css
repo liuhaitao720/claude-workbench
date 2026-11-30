@@ -113,8 +113,14 @@
 
 /* ── 待答复 tab（3.2 / 4.28）：形状由 TaskStatusDot 提供，这里加文字与顶部红条 ───── */
 
-.tab.task-tab.awaiting {
+/* 红底只给非活动待答复 tab（2026-11-30 真机验收：原先活动+待答复与非活动+待答复同底，
+   活动态只剩文字色一个通道）：背景通道=活动/非活动（活动底 --bg-sel 来自 .tab.active），
+   红色通道=待答复（红条 + 红点 + 「待答复」文字在活动态仍然全在）。
+   活动+待答复的文字对比：--text-max / --text-2 / --danger-text 在 --bg-sel 上深色 13.1 / 11.4 / 8.4，
+   浅色 12.9 / 6.9 / 4.9，均过 AA */
+.tab.task-tab.awaiting:not(.active) {
   background: var(--danger-bg);
+  box-shadow: inset 0 2px 0 var(--dot-await);
 }
 
 /* 项目名 / 任务名都是 --text-2，在 --danger-bg 上 9.48 / 7.20，待答复 tab 里不用另提 */
@@ -124,6 +130,12 @@
   color: var(--danger-text);
   font-size: 12px;
   font-weight: 600;
+}
+
+/* 活动待答复 tab（2026-11-30 真机验收）：底是 --bg-sel，浅色 --danger-text 在其上仅 4.16——
+   提一档 --danger-text-strong（浅 4.92 / 深 9.28） */
+.tab.task-tab.active .tab-await-label {
+  color: var(--danger-text-strong);
 }
 
 .tab-await-bar {
@@ -136,10 +148,7 @@
   pointer-events: none;
 }
 
-/* 非活动的待答复 tab：红条下垫一条同色线，位置与活动 tab 的 accent 线相同 */
-.tab.task-tab.awaiting:not(.active) {
-  box-shadow: inset 0 2px 0 var(--dot-await);
-}
+/* 非活动的待答复 tab 的红顶线已并入上面那条规则（与背景同选择器） */
 
 /* 轻微脉冲，只在系统允许动效时启用（4.28） */
 @media (prefers-reduced-motion: no-preference) {
