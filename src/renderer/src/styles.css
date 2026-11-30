@@ -3492,7 +3492,10 @@ button {
 .git-file-num .add{color:var(--ok)} .git-file-num .del{color:var(--danger-text)}
 /* 弹窗 */
 .git-dialog-overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:100}
-.git-dialog-card{width:520px;max-width:calc(100% - 32px);max-height:calc(100% - 60px);overflow-y:auto;background:var(--bg-dialog);border:1px solid var(--border-1);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:10px}
+.git-dialog-card{position:relative;width:520px;max-width:calc(100% - 32px);max-height:calc(100% - 60px);overflow-y:auto;background:var(--bg-dialog);border:1px solid var(--border-1);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:10px}
+/* 2026-11-30 真机验收：统一关闭 ×（stash/远程弹窗原先没有取消按钮，关不掉） */
+.git-dialog-close{position:absolute;top:8px;right:8px;min-width:26px;padding:3px 5px;border:none;border-radius:6px;background:none;color:var(--text-3);font-size:15px;line-height:1;cursor:pointer}
+.git-dialog-close:hover{background:var(--bg-hover);color:var(--text-1)}
 .git-dialog-title{font-size:13px;font-weight:600;margin:0}
 .git-dialog-title code{font-family:ui-monospace,Consolas,monospace;color:var(--accent)}
 .git-dialog-hint{font-size:11.5px;margin:0}

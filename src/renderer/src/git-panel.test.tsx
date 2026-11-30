@@ -220,4 +220,31 @@ describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
       })
     )
   })
+
+  it('Git 弹窗关闭途径（2026-11-30 真机验收修正）：stash/远程开弹窗即收焦，Esc / 遮罩点击 / 右上 × 均可关闭', async () => {
+    const api = installCwbMock({ projects: [gitProject], tasks: [task1] })
+    await openViaMenu(api)
+    // 收焦：开弹窗后焦点落在覆层内（原先留在覆层外触发按钮上，Esc 不生效）
+    fireEvent.click(screen.getByTitle('Stash 暂存区'))
+    const sdlg = await screen.findByRole('dialog', { name: 'Stash 暂存区' })
+    expect(sdlg.contains(document.activeElement)).toBe(true)
+    // Esc（不必先点进弹窗）
+    fireEvent.keyDown(sdlg, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Stash 暂存区' })).toBeNull())
+    // 遮罩点击（点覆层本身、非卡片）
+    fireEvent.click(screen.getByTitle('Stash 暂存区'))
+    const s2 = await screen.findByRole('dialog', { name: 'Stash 暂存区' })
+    fireEvent.click(s2)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Stash 暂存区' })).toBeNull())
+    // 右上 ×（全部 GitDialog 统一；stash/远程原先没有取消按钮）
+    fireEvent.click(screen.getByTitle('Stash 暂存区'))
+    const s3 = await screen.findByRole('dialog', { name: 'Stash 暂存区' })
+    fireEvent.click(within(s3).getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Stash 暂存区' })).toBeNull())
+    // 远程弹窗同验 Esc
+    fireEvent.click(screen.getByTitle('远程仓库 URL 管理'))
+    const rdlg2 = await screen.findByRole('dialog', { name: '远程仓库 URL 管理' })
+    fireEvent.keyDown(rdlg2, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '远程仓库 URL 管理' })).toBeNull())
+  })
 })

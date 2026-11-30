@@ -911,12 +911,34 @@ function GitDialog(props: GitDialogProps) {
 
 /** 弹窗外壳：Esc 关闭 + overlay 点击关闭（busy 时锁） */
 function GitOverlay({ children, onClose, label }: { children: ReactNode; onClose: () => void; label: string }): ReactElement {
+  const t = useI18n()
+  const cardRef = useRef<HTMLDivElement>(null)
+  // 2026-11-30 真机验收：stash/远程弹窗没有取消按钮，且开弹窗时焦点留在覆层外的触发按钮上——
+  // Esc（onKeyDown 只收覆层内事件）、遮罩点击（原无 handler）、关闭 ×（原不存在）三条关闭途径
+  // 全失效，弹窗关不掉。补：开弹窗收焦（autofocus 输入框优先）、遮罩点击、统一关闭 ×。
+  useEffect(() => {
+    const card = cardRef.current
+    if (card !== null && !card.contains(document.activeElement)) card.focus()
+  }, [])
   const onKeyDown = (e: React.KeyboardEvent): void => {
     if (e.key === 'Escape') onClose()
   }
   return (
-    <div className="git-dialog-overlay" role="dialog" aria-label={label} onKeyDown={onKeyDown}>
-      <div className="git-dialog-card">{children}</div>
+    <div
+      className="git-dialog-overlay"
+      role="dialog"
+      aria-label={label}
+      onKeyDown={onKeyDown}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="git-dialog-card" ref={cardRef} tabIndex={-1}>
+        <button type="button" className="git-dialog-close" aria-label={t('common.close')} title={t('common.close')} onClick={onClose}>
+          ×
+        </button>
+        {children}
+      </div>
     </div>
   )
 }
