@@ -790,17 +790,20 @@ export function TerminalPanel() {
     return list
   }, [openTaskIds, tasks])
 
+  // 审查 / Git / SSH 在前台时任务终端整体隐藏（常驻不卸载）。
+  // v2.3.0（收口评审 V-2 复核）：「激活」也要把前台算进去——否则从 Git 工作台切回原先那个
+  // 任务时 activeTaskId 没变、active 不翻转，「激活即聚焦」不跑，终端重新可见却接不到键盘
+  // （Ctrl+Tab 环绕回来、鼠标点回原任务 tab 都会卡在这一步）。方向键导航的让位在聚焦 effect 里
+  const taskFrontHidden =
+    (reviewActive && reviewState !== null) || (gitActive && gitPanel !== null) || sshActive
+
   return (
     <div className="terminal-panel">
       {/* v2.0.2 审查前台 / v2.1.0 SSH 前台 / v2.2.5 Git 前台：终端常驻但隐藏（不卸载）。
           v2.1.2：sshActive 即隐藏（含 cid=null 的 SSH 视图空态） */}
       <div
         className="terminal-hosts"
-        style={
-          (reviewActive && reviewState !== null) || (gitActive && gitPanel !== null) || sshActive
-            ? { display: 'none' as const }
-            : undefined
-        }
+        style={taskFrontHidden ? { display: 'none' as const } : undefined}
       >
         {openTasks.length === 0 ? (
           /* 零项目时提示由主区 empty-hint 承担（A3），此处不再叠加一句误导文案 */
@@ -808,7 +811,7 @@ export function TerminalPanel() {
         ) : (
           <>
             {openTasks.map((t) => (
-              <TerminalView key={t.id} task={t} active={t.id === activeTaskId} />
+              <TerminalView key={t.id} task={t} active={t.id === activeTaskId && !taskFrontHidden} />
             ))}
             {searchOpen && <TerminalSearchBar />}
           </>

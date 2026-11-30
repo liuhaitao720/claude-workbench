@@ -316,6 +316,46 @@ describe('终端聚焦：terminalFocusTick → focusActiveTerminal（C）', () =
     })
     expect(focus1).toHaveBeenCalledTimes(1)
   })
+
+  it('Git 工作台在前台、焦点在页面本体时按 Ctrl+Tab → 环绕回首个任务，终端自动接住键盘（收口评审 V-2 的接续）', async () => {
+    const second = makeTask({ id: 't2', projectId: 'pg', name: 'second', status: 'running', cwd: 'D:\\pg' })
+    useAppStore.setState({
+      projects: [project],
+      tasks: [runner, second],
+      openTaskIds: ['t1', 't2'],
+      activeTaskId: 't1',
+      gitPanel: { projectId: 'pg' },
+      gitActive: true
+    })
+    await mountApp({ projects: [project], tasks: [runner, second] })
+    await waitFor(() => expect(terminalCache.get('t1')).toBeDefined())
+    const term1 = terminalCache.get('t1')
+    if (term1 === undefined) throw new Error('no xterm for t1')
+    const focus1 = vi.spyOn(term1, 'focus')
+    focus1.mockClear()
+    // 序列 = t1, t2, Git；Git 在末位前台，任务终端被隐藏，焦点落在页面本体上
+    expect(useAppStore.getState().gitActive).toBe(true)
+    fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab', ctrlKey: true })
+    expect(useAppStore.getState().gitActive).toBe(false)
+    expect(useAppStore.getState().activeTaskId).toBe('t1')
+    // 切回任务后终端照旧自动聚焦——循环可以一直按下去，不会停在「没有焦点」的状态
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 130))
+    })
+    expect(focus1).toHaveBeenCalledTimes(1)
+    // 再按一次 → t2（终端内的按键由 xterm 处理器拦截；这里页面本体上仍由页面级分发）
+    fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab', ctrlKey: true })
+    expect(useAppStore.getState().activeTaskId).toBe('t2')
+
+    // 鼠标路径同理：Git 在前台时点回原先那个任务的 tab，终端接住键盘（此前 activeTaskId 不变、不聚焦）
+    act(() => useAppStore.setState({ activeTaskId: 't1', gitActive: true }))
+    fireEvent.click(screen.getByTestId('tabbar').querySelector('[data-seq-index="0"]') as Element)
+    expect(useAppStore.getState().gitActive).toBe(false)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 130))
+    })
+    expect(focus1).toHaveBeenCalledTimes(2)
+  })
 })
 
 // ── D：错误边界 ────────────────────────────────────────────────────────────
