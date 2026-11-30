@@ -654,15 +654,14 @@ describe('胶囊区三件套（1.12 / 3.3 / 3.4 / 6.6）', () => {
     render(<TabBar />)
     const git = screen.getByTestId('tab-git')
     expect(git.textContent).toBe('Git')
-    // 契约（主控更正）：tab.gitButtonTitle =「打开 Git 工作台」——原文案写「当前任务所在项目」，与实际的
-    // 目标解析（已开面板项目 → 选中项目 → 首个 git 项目）不符
+    // 契约：tab.gitButtonTitle =「打开 Git 工作台」——通用文案，对任务优先与各级回落都成立
     expect(translate('zh', 'tab.gitButtonTitle')).toBe('打开 Git 工作台')
     expect(git.getAttribute('aria-label')).toBe('打开 Git 工作台')
     expect(git.getAttribute('title')).toBe('打开 Git 工作台')
     expect(git.getAttribute('aria-disabled')).toBeNull()
     fireEvent.click(git)
     expect(openSpy).toHaveBeenCalledTimes(1)
-    expect(openSpy).toHaveBeenCalledWith('pb') // 目标解析与 Ctrl+Shift+D / 命令面板同一份：选中项目
+    expect(openSpy).toHaveBeenCalledWith('pa') // 2026-11-30 真机验收更正：任务上下文优先（前台任务 t1 属 pa），与右缘竖条 reviewEntry 同源
     expect(useAppStore.getState().gitActive).toBe(true)
     // 回任务终端后再点：已开 → 置前（不换目标、不重复 open）
     fireEvent.click(taskTab('t1'))

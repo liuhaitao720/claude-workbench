@@ -56,6 +56,7 @@ function src(over: Partial<PaletteSource> = {}): PaletteSource {
     attention: {},
     answerPendings: [],
     selectedProjectId: null,
+    activeTaskId: null,
     sshActive: false,
     gitPanel: null,
     ...over
@@ -318,13 +319,18 @@ describe('indexPalette / searchPalette（纯函数）', () => {
     expect(withSel[0]?.detail).toBe('P1')
   })
 
-  it('「Git 工作台」目标与 App.tsx 快捷键同一解析：已开取面板项目 → 选中项目 → 首个 git 项目；都没有则 disabled', () => {
+  it('「Git 工作台」目标与 App.tsx 快捷键 / 右缘竖条同一解析：已开面板项目 → 当前前台任务项目 → 选中项目 → 首个 git 项目；都没有则 disabled', () => {
     const projects = [
       makeProject({ id: 'plain', name: 'Plain', isGit: false }),
-      makeProject({ id: 'gitp', name: 'GitP', isGit: true })
+      makeProject({ id: 'gita', name: 'GitA', isGit: true }),
+      makeProject({ id: 'gitb', name: 'GitB', isGit: true })
     ]
-    expect(resolveGitWorkbenchTarget(src({ projects }))).toBe('gitp')
-    expect(resolveGitWorkbenchTarget(src({ projects, selectedProjectId: 'plain' }))).toBe('plain')
+    // 任务上下文优先（2026-11-30 真机验收更正：旧实现只看侧栏选中，真机打开了错误的仓库）
+    const tasks = [makeTask({ id: 't1', projectId: 'gitb' })]
+    expect(resolveGitWorkbenchTarget(src({ projects, tasks, activeTaskId: 't1', selectedProjectId: 'gita' }))).toBe('gitb')
+    expect(resolveGitWorkbenchTarget(src({ projects, selectedProjectId: 'gita' }))).toBe('gita')
+    expect(resolveGitWorkbenchTarget(src({ projects, selectedProjectId: 'plain' }))).toBe('gita')
+    expect(resolveGitWorkbenchTarget(src({ projects }))).toBe('gita')
     expect(resolveGitWorkbenchTarget(src({ projects, gitPanel: { projectId: 'zzz' } }))).toBe('zzz')
     expect(resolveGitWorkbenchTarget(src({ projects: [makeProject({ id: 'n1', isGit: false })] }))).toBeNull()
     expect(resolveGitWorkbenchTarget(src({}))).toBeNull()

@@ -282,7 +282,8 @@ function CapsuleZone({ pendingCount, inboxOpen, sshActive, capsuleRef }: Capsule
   const connections = useAppStore((s) => s.connections)
   const connectionStates = useAppStore((s) => s.connectionStates)
 
-  const gitDisabled = resolveGitWorkbenchTarget({ projects, selectedProjectId, gitPanel }) === null
+  const gitDisabled =
+    resolveGitWorkbenchTarget({ projects, selectedProjectId, gitPanel, tasks, activeTaskId }) === null
   const scope = sshActive
     ? null
     : scopeConnectionOf({ projects, connections, connectionStates }, tasks, activeTaskId)

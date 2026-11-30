@@ -39,6 +39,7 @@ export type PaletteSource = Pick<
   | 'attention'
   | 'answerPendings'
   | 'selectedProjectId'
+  | 'activeTaskId'
   | 'sshActive'
   | 'gitPanel'
 >
@@ -121,10 +122,20 @@ function timeOf(iso: string): number {
  * Git 面板已开则沿用它，否则选中项目，再否则首个 git 项目；都没有返回 null。
  */
 export function resolveGitWorkbenchTarget(
-  s: Pick<StoreState, 'projects' | 'selectedProjectId' | 'gitPanel'>
+  s: Pick<StoreState, 'projects' | 'selectedProjectId' | 'gitPanel' | 'tasks' | 'activeTaskId'>
 ): string | null {
   if (s.gitPanel !== null) return s.gitPanel.projectId
-  return s.selectedProjectId ?? s.projects.find((p) => p.isGit)?.id ?? null
+  // v2.3.0 真机验收更正（2026-11-30，所有者反馈「顶部 Git 打开的是本地 git 项目而不是当前项目」）：
+  // 与右缘竖条 reviewEntry 同语义——任务上下文优先：当前前台任务的项目（isGit）→
+  // 选中项目（isGit）→ 首个 git 项目；都没有则 null（胶囊 aria-disabled）
+  const task = s.tasks.find((x) => x.id === s.activeTaskId)
+  if (task !== undefined) {
+    const byTask = s.projects.find((p) => p.id === task.projectId && p.isGit)
+    if (byTask !== undefined) return byTask.id
+  }
+  const bySel = s.projects.find((p) => p.id === s.selectedProjectId && p.isGit)
+  if (bySel !== undefined) return bySel.id
+  return s.projects.find((p) => p.isGit)?.id ?? null
 }
 
 /**
@@ -283,7 +294,10 @@ export function searchPalette(entries: readonly PaletteEntry[], rawQuery: string
 
 /** 「打开 Git 工作台」：与 App.tsx 的 Ctrl+Shift+D 同一 store 动作（openGitPanel）与同一目标解析 */
 export function openGitWorkbench(
-  s: Pick<StoreState, 'projects' | 'selectedProjectId' | 'gitPanel' | 'openGitPanel' | 'activateGit'>
+  s: Pick<
+    StoreState,
+    'projects' | 'tasks' | 'activeTaskId' | 'selectedProjectId' | 'gitPanel' | 'openGitPanel' | 'activateGit'
+  >
 ): void {
   const target = resolveGitWorkbenchTarget(s)
   if (target === null) return
@@ -436,6 +450,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }): ReactElement {
   const attention = useAppStore((s) => s.attention)
   const answerPendings = useAppStore((s) => s.answerPendings)
   const selectedProjectId = useAppStore((s) => s.selectedProjectId)
+  const activeTaskId = useAppStore((s) => s.activeTaskId)
   const sshActive = useAppStore((s) => s.sshActive)
   const gitPanel = useAppStore((s) => s.gitPanel)
 
@@ -460,6 +475,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }): ReactElement {
           attention,
           answerPendings,
           selectedProjectId,
+          activeTaskId,
           sshActive,
           gitPanel
         },
@@ -475,6 +491,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }): ReactElement {
       attention,
       answerPendings,
       selectedProjectId,
+      activeTaskId,
       sshActive,
       gitPanel,
       labels
