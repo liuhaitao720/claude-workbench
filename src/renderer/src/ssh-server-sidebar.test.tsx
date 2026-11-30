@@ -107,7 +107,7 @@ describe('v2.1.6 连接按目录（分组）收纳', () => {
     expect(document.querySelector('.project-list')).toBeNull()
     const def = group('default')
     expect(within(def).getByText('未分组')).toBeDefined()
-    expect(within(def).getByText('×3')).toBeDefined()
+    expect(within(def).getByText('3·0')).toBeDefined() // 第 2 步 W3（6.3）：计数=连接数·在线数
     // 三条都在未分组（fixtures 均无 group）
     expect(def.contains(row('cs'))).toBe(true)
     expect(def.contains(row('cs2'))).toBe(true)

@@ -578,6 +578,8 @@ export interface AppSettings {
   downloadPerConnection?: boolean
   /** v2.0 文件面板 per-connection 目录记忆（cid → 远端路径） */
   filesPanelPath?: Record<string, string>
+  /** 第 2 步 W3（确认单 6.2）：SSH 侧栏分组（目录）节折叠态（组名 → 合拢） */
+  sshGroupCollapsed?: Record<string, boolean>
   /** v2.1.0 SSH 纯终端分栏比例（connectionId → 上半占比 0.2–0.75） */
   sshSplit?: Record<string, number>
   /** v2.0.1 侧栏作用域：'all' | 'local' | 连接 id（连接删除后消费点归一回 all） */

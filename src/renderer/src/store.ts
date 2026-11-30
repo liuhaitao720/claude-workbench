@@ -129,6 +129,8 @@ export interface SidebarPrefs {
   sidebarWidth?: number
   sidebarCollapsedPersist?: boolean
   serverNodesCollapsed?: Record<string, boolean>
+  /** 第 2 步 W3（确认单 6.2）：SSH 侧栏分组（目录）节折叠态 */
+  sshGroupCollapsed?: Record<string, boolean>
   /** v2.0 文件面板 per-connection 目录记忆 */
   filesPanelPath?: Record<string, string>
   /** v2.1.0 SSH 纯终端 per-connection 分栏比例 */
@@ -913,6 +915,8 @@ interface AppState {
   /** v2.0.1 文件面板显式打开（绑目标连接；dir=直接定位远程目录——远程项目菜单入口） */
   openFilesPanel: (connectionId: string, dir?: string) => void
   toggleServerNodeCollapsed: (connectionId: string) => void
+  /** 第 2 步 W3（确认单 6.1/6.2）：SSH 侧栏分组（目录）节折叠态翻转并持久化 */
+  toggleSshGroupCollapsed: (name: string) => void
   /** 关闭 server 安装确认弹窗（取消路径） */
   dismissServerInstall: () => void
 
@@ -1065,6 +1069,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
             typeof s.sidebarWidth === 'number' ? clampSidebarWidth(s.sidebarWidth) : undefined,
           sidebarCollapsedPersist: s.sidebarCollapsedPersist === true,
           serverNodesCollapsed: s.serverNodesCollapsed ?? {},
+          sshGroupCollapsed: s.sshGroupCollapsed ?? {},
         ...(s.sshSplit !== undefined ? { sshSplit: s.sshSplit } : {}),
           // v2.3.0：本对象整体替换 uiSettings——新键必须写进这个字面量，否则写了读不回。
           // 存储语义「缺省不落键」：读回时经 resolve 补齐成完整开关组
@@ -1710,6 +1715,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const serverNodesCollapsed = { ...cur, [connectionId]: !cur[connectionId] }
     set((s) => ({ uiSettings: { ...s.uiSettings, serverNodesCollapsed } }))
     window.cwb.setAppSettings({ serverNodesCollapsed }).catch(() => {})
+  },
+
+  toggleSshGroupCollapsed: (name) => {
+    const cur = get().uiSettings.sshGroupCollapsed ?? {}
+    const sshGroupCollapsed = { ...cur, [name]: !(cur[name] === true) }
+    set((s) => ({ uiSettings: { ...s.uiSettings, sshGroupCollapsed } }))
+    window.cwb.setAppSettings({ sshGroupCollapsed }).catch(() => {})
   },
 
   dismissServerInstall: () => set({ pendingServerInstall: null }),

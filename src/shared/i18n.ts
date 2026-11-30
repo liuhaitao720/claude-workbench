@@ -351,7 +351,7 @@ export const zh = {
   'ssh.serverGroupDev': '开发服务器',
   // v2.1.6 连接按目录（分组）整理
   'ssh.serverGroupNone': '未分组',
-  'ssh.serverGroupCountAria': '{name} 组共 {count} 个连接',
+  'ssh.serverGroupCountAria': '{name} 组共 {count} 个连接、{online} 在线',
   'conn.groupLabel': '分组',
   'conn.groupHint': '连接列表按分组（目录）收纳；留空归入「未分组」',
   'ssh.kindBadgeSsh': '纯 SSH（仅控制台+文件面板）',
@@ -1308,7 +1308,7 @@ export const en: Record<MessageKey, string> = {
   'ssh.serverGroupPure': 'Pure SSH',
   'ssh.serverGroupDev': 'Dev servers',
   'ssh.serverGroupNone': 'Ungrouped',
-  'ssh.serverGroupCountAria': '{count} connections in {name}',
+  'ssh.serverGroupCountAria': '{count} connections in {name}, {online} online',
   'conn.groupLabel': 'Folder',
   'conn.groupHint': 'Connections are organized by folder; empty goes to Ungrouped',
   'ssh.kindBadgeSsh': 'Pure SSH (console + files only)',

@@ -3235,10 +3235,27 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   padding: 9px 13px 4px;
+  border: none;
+  background: none;
   font-size: 11px;
   color: var(--text-4);
   letter-spacing: 0.4px;
+  cursor: pointer;
+  text-align: left;
+}
+
+/* 第 2 步 W3（确认单 6.1）：节头 caret 折叠，交互同项目树 */
+.ssh-srv-group-title:hover {
+  color: var(--text-2);
+}
+
+.ssh-srv-caret {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  font-size: 10px;
 }
 
 .ssh-srv-count {

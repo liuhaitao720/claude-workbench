@@ -134,6 +134,13 @@ export function SshServerSidebar() {
   const stateOf = (c: ConnectionRecord): ConnectionRuntimeState =>
     connectionStates[c.id]?.state ?? 'offline'
 
+  // 第 2 步 W3（确认单 6.1–6.4）：分组（目录）节折叠态（uiSettings.sshGroupCollapsed 持久）；
+  // 节头计数=「连接数·在线数」（6.3），合拢仍可见
+  const collapsedMap = useAppStore((s) => s.uiSettings.sshGroupCollapsed) ?? {}
+  const toggleSshGroupCollapsed = useAppStore((s) => s.toggleSshGroupCollapsed)
+  const collapsedOf = (name: string): boolean => collapsedMap[name] === true
+  const onlineOf = (conns: ConnectionRecord[]): number => conns.filter((c) => stateOf(c) === 'connected').length
+
   return (
     <>
       {/* 折叠双态保挂载（对齐 ProjectSidebar 评审 F2）：rail 与展开态都常驻
@@ -258,22 +265,37 @@ export function SshServerSidebar() {
                 className="ssh-srv-group"
                 data-group={f.name === '' ? 'default' : f.name}
               >
-                <div
+                <button
+                  type="button"
                   className="ssh-srv-group-title"
-                  aria-label={t('ssh.serverGroupCountAria', { name: f.name === '' ? t('ssh.serverGroupNone') : f.name, count: f.conns.length })}
+                  data-testid={`ssh-group-${f.name === '' ? 'default' : f.name}`}
+                  aria-expanded={!collapsedOf(f.name)}
+                  aria-label={t('ssh.serverGroupCountAria', {
+                    name: f.name === '' ? t('ssh.serverGroupNone') : f.name,
+                    count: f.conns.length,
+                    online: onlineOf(f.conns)
+                  })}
+                  onClick={() => toggleSshGroupCollapsed(f.name)}
                 >
+                  <span className="ssh-srv-caret" aria-hidden="true">
+                    {collapsedOf(f.name) ? '▸' : '▾'}
+                  </span>
                   <span aria-hidden="true">📁</span> {f.name === '' ? t('ssh.serverGroupNone') : f.name}
-                  <span className="ssh-srv-count">×{f.conns.length}</span>
-                </div>
-                <ServerRows
-                  conns={f.conns}
-                  sshConsoleCid={sshConsoleCid}
-                  stateOf={stateOf}
-                  openMenuKey={openMenuKey}
-                  setOpenKey={setOpenMenuKey}
-                  onOpen={openEditDialog}
-                  setDeleting={setDeleting}
-                />
+                  <span className="ssh-srv-count">
+                    {f.conns.length}·{onlineOf(f.conns)}
+                  </span>
+                </button>
+                {collapsedOf(f.name) ? null : (
+                  <ServerRows
+                    conns={f.conns}
+                    sshConsoleCid={sshConsoleCid}
+                    stateOf={stateOf}
+                    openMenuKey={openMenuKey}
+                    setOpenKey={setOpenMenuKey}
+                    onOpen={openEditDialog}
+                    setDeleting={setDeleting}
+                  />
+                )}
               </div>
             ))
           )}

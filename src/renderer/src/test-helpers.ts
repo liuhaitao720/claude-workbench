@@ -64,6 +64,8 @@ export function makeConnection(c: Partial<ConnectionRecord> = {}): ConnectionRec
     authMethod: c.authMethod ?? 'key',
     // v2.1.1 连接类型（'dev' 缺省——纯 SSH 用例传 'ssh'）
     ...(c.kind !== undefined ? { kind: c.kind } : {}),
+    // 第 2 步 W3：分组（目录）字段透传（确认单 6.x 折叠用例）
+    ...(c.group !== undefined ? { group: c.group } : {}),
     ...(c.keyPath !== undefined ? { keyPath: c.keyPath } : {}),
     ...(c.passwordEncrypted !== undefined
       ? { passwordEncrypted: c.passwordEncrypted }
