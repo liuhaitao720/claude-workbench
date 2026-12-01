@@ -128,7 +128,9 @@ const HANDLE = {
   /** 第 2 步 W4：本机任务上下文占用（尾读会话 jsonl usage；确认单 4.2） */
   TaskUsageGet: 'cwb:task-usage:get',
   /** 第 2 步 W4+：模型下拉探测（provider 预设/探测 ∪ 会话观测 + 档位映射；2026-12-01 指令） */
-  ModelsDetectGet: 'cwb:models-detect:get'
+  ModelsDetectGet: 'cwb:models-detect:get',
+  /** 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json） */
+  DeliverablesGet: 'cwb:deliverables:get'
 } as const
 
 const SEND = {

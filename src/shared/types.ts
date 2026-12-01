@@ -365,6 +365,19 @@ export interface ModelsDetectResult {
   remote?: boolean
 }
 
+/** 2026-12-01 所有者指令：交付清单条目（`.cwb/deliverables.json` 解析结果） */
+export interface DeliverableItem {
+  /** 绝对路径（相对条目已按任务 cwd 解析） */
+  path: string
+  label?: string
+}
+
+export interface DeliverablesResult {
+  files: DeliverableItem[]
+  /** 任务在远程 VM（清单经 SFTP 读取） */
+  remote?: boolean
+}
+
 /** 任务结束审查提示事件（main→renderer；每项目 10 分钟节流一次） */
 export interface ReviewHintEvent {
   projectId: string
@@ -1263,5 +1276,7 @@ export interface CWBApi {
   taskUsageGet(cwd: string, sessionId: string): Promise<TaskUsageSnapshot>
   /** 第 2 步 W4+：模型下拉探测结果（2026-12-01 所有者指令） */
   modelsDetectGet(taskId: string): Promise<ModelsDetectResult>
+  /** 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json） */
+  deliverablesGet(taskId: string): Promise<DeliverablesResult>
   reportSmoke(payload: string): void
 }

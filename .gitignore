@@ -15,3 +15,6 @@ release-v1/
 release*/
 skills/
 dist-release/
+
+# 2026-12-01：交付清单约定目录（本机/代理维护，不入库）
+.cwb/

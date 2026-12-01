@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { EVENT_CHANNELS, IpcChannels } from '../shared/ipc-channels'
 import { translate } from '../shared/i18n'
 import type {
@@ -94,6 +94,7 @@ import { mainLanguage, setMainLanguage } from './language'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
 import { TermLocalManager, type TermLocalSession } from './term-local'
 import { readUsageSnapshot, readObservedModels, sessionFileFor } from './claude-usage'
+import { parseDeliverables } from './deliverables'
 import type { PtyBackend } from './pty-backend'
 import { RemotePtyHub } from './remote-pty'
 import {
@@ -2440,6 +2441,31 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       hasProvider: provider !== undefined,
       providerName: provider?.name,
       remote: remoteCid !== undefined
+    }
+  })
+
+  // ── 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json；本机 fs / 远程 SFTP）──
+  ipcMain.handle(IpcChannels.DeliverablesGet, async (_e, taskId: unknown) => {
+    if (typeof taskId !== 'string') return { files: [] }
+    const task = ctx.tasks.list().find((t) => t.id === taskId)
+    if (task === undefined) return { files: [] }
+    const cid = ctx.projects.get(task.projectId)?.connectionId
+    const manifestPath = `${task.cwd}/.cwb/deliverables.json`
+    try {
+      if (cid === undefined) {
+        if (!existsSync(manifestPath)) return { files: [] }
+        const files = parseDeliverables(readFileSync(manifestPath, 'utf8'), task.cwd).filter((f) =>
+          existsSync(f.path)
+        )
+        return { files }
+      }
+      const sftp = await ctx.connection.sftp(cid)
+      const st = await sftp.statFile!(manifestPath)
+      if (!st.exists || st.isDir || st.size > 256 * 1024) return { files: [], remote: true }
+      const buf = await sftp.readRange!(manifestPath, 0, st.size)
+      return { files: parseDeliverables(buf.toString('utf8'), task.cwd), remote: true }
+    } catch {
+      return { files: [], remote: cid !== undefined }
     }
   })
 

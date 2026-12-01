@@ -111,4 +111,58 @@ describe('第 2 步 W4+ 任务终端上下文条（确认单 4.1–4.4；v2.11 �
     expect(screen.getByTestId('usage-text').textContent).toBe('—')
     expect(api.taskUsageGet).not.toHaveBeenCalled()
   })
+
+describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录；远程定位/下载/复制）', () => {
+  it('本机：行=交付物+动作；打开/目录走 openLocalPath；底部打开项目目录', async () => {
+    const api = mountLocalTask()
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: '/proj-x/dist/app.zip', label: 'zip' }],
+      remote: false
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row').textContent).toContain('app.zip'))
+    fireEvent.click(screen.getByRole('button', { name: '打开' }))
+    expect(api.openLocalPath).toHaveBeenCalledWith('/proj-x/dist/app.zip')
+    fireEvent.click(screen.getByRole('button', { name: '目录' }))
+    expect(api.openLocalPath).toHaveBeenCalledWith('/proj-x/dist')
+    fireEvent.click(screen.getByRole('button', { name: '打开项目目录' }))
+    expect(api.openLocalPath).toHaveBeenCalledWith('D:\\proj-1')
+  })
+
+  it('远程：定位=定向开台到目录；下载=downloadRemoteFile；复制=剪贴板桥', async () => {
+    const api = installCwbMock({
+      projects: [pRemote],
+      tasks: [makeTask({ id: 'tr', projectId: 'pr', name: '远', status: 'running' })],
+      connections: [conn1]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: '/home/dev/app/release/a.zip' }],
+      remote: true
+    })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 'tr', openTaskIds: ['tr'] })
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    // 先验下载/复制（定位会切 SSH 前台，任务浮层随之卸载——最后验）
+    fireEvent.click(screen.getByRole('button', { name: '下载' }))
+    expect(api.downloadRemoteFile).toHaveBeenCalledWith('c1', '/home/dev/app/release/a.zip', 'a.zip')
+    fireEvent.click(screen.getByRole('button', { name: '复制路径' }))
+    expect(api.clipboardWriteText).toHaveBeenCalledWith('/home/dev/app/release/a.zip')
+    fireEvent.click(screen.getByRole('button', { name: '定位' }))
+    expect(useAppStore.getState().sshFollowDir).toMatchObject({
+      connectionId: 'c1',
+      path: '/home/dev/app/release'
+    })
+  })
+
+  it('空清单：显示约定引导', async () => {
+    const api = mountLocalTask()
+    vi.mocked(api.deliverablesGet).mockResolvedValue({ files: [], remote: false })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByText(/deliverables\.json/)).toBeDefined())
+  })
+})
+
 })

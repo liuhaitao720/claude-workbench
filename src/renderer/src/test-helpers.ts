@@ -569,6 +569,7 @@ export function installCwbMock(
     }),
     taskUsageGet: vi.fn(async () => ({ tokens: null, model: null })),
     modelsDetectGet: vi.fn(async () => ({ models: [], slots: {} })),
+    deliverablesGet: vi.fn(async () => ({ files: [] })),
     reportSmoke: vi.fn()
   }
 

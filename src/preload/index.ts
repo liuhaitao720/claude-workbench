@@ -33,6 +33,7 @@ import type {
   TermLocalExitEvent,
   TaskUsageSnapshot,
   ModelsDetectResult,
+  DeliverablesResult,
   SshDataEvent,
   SkillInfo,
   SkillMarketEntry,
@@ -432,6 +433,8 @@ const api: CWBApi = {
     ipcRenderer.invoke(IpcChannels.TaskUsageGet, cwd, sessionId) as Promise<TaskUsageSnapshot>,
   modelsDetectGet: (taskId) =>
     ipcRenderer.invoke(IpcChannels.ModelsDetectGet, taskId) as Promise<ModelsDetectResult>,
+  deliverablesGet: (taskId) =>
+    ipcRenderer.invoke(IpcChannels.DeliverablesGet, taskId) as Promise<DeliverablesResult>,
   reportSmoke: (payload) => {
     void ipcRenderer.send(IpcChannels.SmokeReport, payload)
   }

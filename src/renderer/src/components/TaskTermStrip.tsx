@@ -7,7 +7,7 @@
  * 模型配置与任务同侧：远程任务由 main 读 VM 侧 providers.json 并以 VM 视角探测（ModelsDetectGet）。
  */
 import { useEffect, useState } from 'react'
-import type { ModelsDetectResult, TaskRecord } from '../../../shared/types'
+import type { DeliverablesResult, ModelsDetectResult, TaskRecord } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
@@ -24,6 +24,9 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const restart = useAppStore((s) => s.switchTaskModelRestart)
   const [open, setOpen] = useState(false)
   const [detect, setDetect] = useState<ModelsDetectResult | null>(null)
+  const [filesOpen, setFilesOpen] = useState(false)
+  const [files, setFiles] = useState<DeliverablesResult | null>(null)
+  const taskCid = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
 
   // 4.2：本机任务前台 2s 轮询；远程不轮询（显示「—」——jsonl 在 VM 侧，随第 3 步发版）
   useEffect(() => {
@@ -50,8 +53,47 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     }
   }, [open, task.id])
 
+  // 2026-12-01 所有者指令：交付清单浮层（.cwb/deliverables.json；本机 fs / 远程 SFTP）
+  useEffect(() => {
+    if (!filesOpen) return
+    let alive = true
+    void window.cwb.deliverablesGet(task.id).then((r) => {
+      if (alive) setFiles(r)
+    })
+    return () => {
+      alive = false
+    }
+  }, [filesOpen, task.id])
+
+  useEffect(() => {
+    if (!filesOpen) return
+    return pushEscape(() => setFilesOpen(false))
+  }, [filesOpen])
+
   const tokens = usage?.tokens ?? null
   const pct = tokens === null ? null : Math.min(100, Math.round((tokens / MODEL_WINDOW) * 100))
+  /** 路径辅助（posix/win 双分隔符） */
+  const dirOf = (p: string): string => {
+    const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+    return i > 0 ? p.slice(0, i) : p
+  }
+  const baseOf = (p: string): string => {
+    const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+    return i >= 0 ? p.slice(i + 1) : p
+  }
+  const openLocal = (target: string): void => {
+    void window.cwb.openLocalPath(target)
+  }
+  const locateRemote = (target: string): void => {
+    if (taskCid === undefined) return
+    // 复用定向开台链：文件面板导航到文件所在目录（显式跟随）
+    void useAppStore.getState().openSshConsole(taskCid, dirOf(target))
+  }
+  const downloadRemote = (target: string): void => {
+    if (taskCid === undefined) return
+    void window.cwb.downloadRemoteFile(taskCid, target, baseOf(target))
+  }
+
   // 当前使用的模型：会话实测（jsonl）优先 → 任务固定模型 → 「—」
   const currentModel = usage?.model ?? (task.model !== undefined && task.model !== '' ? task.model : '—')
 
@@ -63,6 +105,74 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
       {/* 当前使用的模型（值文本，非按钮；省略号 + title 全名） */}
       <span className="ctxbar-model mono" data-testid="current-model" title={currentModel}>
         {currentModel}
+      </span>
+      {/* 2026-12-01 所有者指令：「文件」= 交付清单浮层（本机打开文件/目录；远程定位/下载/复制） */}
+      <span style={{ position: 'relative', display: 'inline-flex' }}>
+        <button
+          type="button"
+          className="ctx-btn"
+          data-testid="files-btn"
+          aria-haspopup="dialog"
+          aria-expanded={filesOpen}
+          title={tr('term.filesTitle')}
+          aria-label={tr('term.filesTitle')}
+          onClick={() => setFilesOpen((v) => !v)}
+        >
+          <Icon name="folder" size={12} />
+          {tr('term.filesButton')}
+          <Icon name="chevron-down" size={12} />
+        </button>
+        {filesOpen && (
+          <div className="term-files-pop" role="dialog" aria-label={tr('term.filesTitle')}>
+            <span className="term-files-head">{tr('term.filesTitle')}</span>
+            {files !== null && files.files.length > 0 ? (
+              files.files.map((f) => (
+                <div key={f.path} className="term-files-row" data-testid="deliverable-row">
+                  <span className="term-files-path mono" title={f.path}>
+                    {f.label !== undefined ? `${f.label} · ${f.path}` : f.path}
+                  </span>
+                  <span className="term-files-acts">
+                    {files.remote === true ? (
+                      <>
+                        <button type="button" className="btn small" onClick={() => locateRemote(f.path)}>
+                          {tr('term.fileLocate')}
+                        </button>
+                        <button type="button" className="btn small" onClick={() => downloadRemote(f.path)}>
+                          {tr('term.fileDownload')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn small"
+                          onClick={() => void window.cwb.clipboardWriteText(f.path)}
+                        >
+                          {tr('term.fileCopyPath')}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" className="btn small" onClick={() => openLocal(f.path)}>
+                          {tr('term.fileOpen')}
+                        </button>
+                        <button type="button" className="btn small" onClick={() => openLocal(dirOf(f.path))}>
+                          {tr('term.fileOpenDir')}
+                        </button>
+                      </>
+                    )}
+                  </span>
+                </div>
+              ))
+            ) : (
+              <span className="term-files-empty">{files === null ? '…' : tr('term.filesEmpty')}</span>
+            )}
+            {files?.remote !== true && (
+              <div className="term-files-foot">
+                <button type="button" className="btn small" onClick={() => openLocal(task.cwd)}>
+                  {tr('term.openProjectDir')}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </span>
       <span style={{ position: 'relative', display: 'inline-flex' }}>
         <button
