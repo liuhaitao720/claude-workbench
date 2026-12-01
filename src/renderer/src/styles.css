@@ -3591,3 +3591,6 @@ button {
 
 /* 2026-12-01 验收：provider 模型行（无档位映射时行=provider 模型名，可滚动） */
 .term-model-rows{display:flex;flex-direction:column;max-height:320px;overflow:auto}
+
+/* 2026-12-01 v2.11：上下文条「当前使用的模型」值文本（省略号+title 全名） */
+.ctxbar-model{flex:none;min-width:0;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2);font-size:11px}
