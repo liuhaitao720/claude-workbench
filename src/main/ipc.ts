@@ -2463,7 +2463,8 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       const st = await sftp.statFile!(manifestPath)
       if (!st.exists || st.isDir || st.size > 256 * 1024) return { files: [], remote: true }
       const buf = await sftp.readRange!(manifestPath, 0, st.size)
-      return { files: parseDeliverables(buf.toString('utf8'), task.cwd), remote: true }
+      // 远程=POSIX 解析（Windows 宿主不得用 node:path 拼 VM 路径；2026-12-01 修复）
+      return { files: parseDeliverables(buf.toString('utf8'), task.cwd, 'posix'), remote: true }
     } catch {
       return { files: [], remote: cid !== undefined }
     }

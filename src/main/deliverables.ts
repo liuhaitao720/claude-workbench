@@ -10,7 +10,25 @@ export interface DeliverableItem {
   label?: string
 }
 
-export function parseDeliverables(text: string, cwd: string): DeliverableItem[] {
+/**
+ * 路径解析口径（2026-12-01 修复）：远程任务的清单在 VM（POSIX）——不得用宿主 node:path
+ * （Windows 主进程会把 `/mnt/x` 判为非绝对并拼成反斜杠路径 → SFTP 全部「找不到文件」）。
+ * mode='posix' 用纯字符串规则；'platform' 仅本机任务使用。
+ */
+function resolvePath(p: string, cwd: string, mode: 'posix' | 'platform'): string {
+  if (mode === 'posix') {
+    const abs = p.startsWith('/')
+    const rel = p.replace(/^\.\/+/, '')
+    return abs ? p : `${cwd.replace(/\/+$/, '')}/${rel}`
+  }
+  return isAbsolute(p) ? p : join(cwd, p)
+}
+
+export function parseDeliverables(
+  text: string,
+  cwd: string,
+  mode: 'posix' | 'platform' = 'platform'
+): DeliverableItem[] {
   let raw: unknown
   try {
     raw = JSON.parse(text)
@@ -34,7 +52,7 @@ export function parseDeliverables(text: string, cwd: string): DeliverableItem[] 
       label = typeof o.label === 'string' && o.label !== '' ? o.label : undefined
     }
     if (p === undefined || p.trim() === '') continue
-    const abs = isAbsolute(p) ? p : join(cwd, p)
+    const abs = resolvePath(p.trim(), cwd, mode)
     out.push(label !== undefined ? { path: abs, label } : { path: abs })
   }
   return out

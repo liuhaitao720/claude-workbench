@@ -14,6 +14,18 @@ describe('交付清单解析（.cwb/deliverables.json，宽容格式）', () => 
     )
     expect(out).toEqual([{ path: '/p/docs/r.md', label: 'release notes' }, { path: '/p/a' }])
   })
+  it('远程 POSIX 口径（Windows 宿主修复）：相对路径拼成 / 分隔、绝对路径原样', () => {
+    const out = parseDeliverables(
+      JSON.stringify(['release/SSH Workbench-2.3.2-win.zip', './docs/r.md', '/abs/b.deb']),
+      '/mnt/src/x/',
+      'posix'
+    )
+    expect(out.map((f) => f.path)).toEqual([
+      '/mnt/src/x/release/SSH Workbench-2.3.2-win.zip',
+      '/mnt/src/x/docs/r.md',
+      '/abs/b.deb'
+    ])
+  })
   it('坏 JSON / 非数组 / 无 path 条目 → 安全返回', () => {
     expect(parseDeliverables('not-json{{', '/p')).toEqual([])
     expect(parseDeliverables(JSON.stringify({ x: 1 }), '/p')).toEqual([])
