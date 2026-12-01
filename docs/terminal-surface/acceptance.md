@@ -12,7 +12,8 @@
 3. **Ctrl+Shift+T 实测**（确认单 1.4）：页面焦点（终端未聚焦）按 Ctrl+Shift+T 开本机终端；
    终端聚焦时不生效（页面级键，与 Ctrl+Shift+D 同先例）。冲突实测=TUI 自身是否占用 Ctrl+Shift+T
    （占用则未来白名单化须退候选键）；若要终端聚焦也可用，须先 probe 再升白名单（scope both）。
-4. **/model 注入格式**（确认单 4.1/4.4 v2.4/v2.7）：浮层档位行带模型名——固定模型（任务 model 或 provider
+4. **/model 注入格式**（确认单 4.1/4.4 v2.4/v2.7/v2.10）：provider 生效且无档位映射时浮层行=provider
+   模型名清单（远程读 VM 侧配置与 VM 视角探测；本机读本机注册表）；自由输入已撤。浮层档位行带模型名——固定模型（任务 model 或 provider
    defaultModel，非 auto 模式）优先于 slotModels，皆无时内置表；下拉=provider 预设 ∪ 自动探测
    （预设空时走 /v1/models，含代理出口）∪ 会话历史 ∪ 缺省/固定模型。点选后 TUI 是否热切换成功；
    失败时行内 ⟳ 重启路线（stop+resume）会话是否续上、模型是否生效。占用数字与 TUI 内 /context 对照（±5%）。
