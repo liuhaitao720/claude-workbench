@@ -30,7 +30,10 @@ beforeEach(() => {
     openTaskIds: [],
     activeTaskId: null,
     activityMap: {},
-    settingsOpen: false
+    settingsOpen: false,
+    // 2026-12-01：当前工作区块用例会改作用域/连接——复位防串台
+    sidebarScope: 'all',
+    connections: []
   })
 })
 afterEach(cleanup)
@@ -50,8 +53,8 @@ function projectNode(id: string): HTMLElement | null {
 function taskRow(id: string): HTMLElement | null {
   return document.querySelector(`li[data-task-id="${id}"]`)
 }
-function recentRow(id: string): HTMLElement | null {
-  return document.querySelector(`li[data-recent-task-id="${id}"]`)
+function workRow(id: string): HTMLElement | null {
+  return document.querySelector(`li[data-current-work-id="${id}"]`)
 }
 /** 双态保挂载（评审 F2）：rail/sidebar 常驻 DOM，以 display 判展开态可见性 */
 function sidebarVisible(): boolean {
@@ -209,7 +212,7 @@ describe('时间分组（S6-C：lastActiveAt 今天/昨天/近 7 天/更早，>3
   })
 })
 
-describe('最近区块（S6-C：跨项目 lastActiveAt 前 5）', () => {
+describe('当前工作区块（2026-12-01 所有者指令：运行中置顶/不足 5 补最近/随作用域；原「最近」并入）', () => {
   const pa = makeProject({ id: 'pa', name: 'Alpha' })
   const pb = makeProject({ id: 'pb', name: 'Beta' })
 
@@ -223,21 +226,57 @@ describe('最近区块（S6-C：跨项目 lastActiveAt 前 5）', () => {
       })
     )
     await renderApp([pa, pb], tasks)
-    await waitFor(() => expect(recentRow('t0')).not.toBeNull())
-    for (let i = 0; i <= 4; i++) expect(recentRow(`t${i}`)).not.toBeNull()
-    expect(recentRow('t5')).toBeNull() // 第 6、7 新的不进前 5
-    expect(recentRow('t6')).toBeNull()
+    await waitFor(() => expect(workRow('t0')).not.toBeNull())
+    for (let i = 0; i <= 4; i++) expect(workRow(`t${i}`)).not.toBeNull()
+    expect(workRow('t5')).toBeNull() // 6、7 旧的不进前 5（0 运行 → 最近补齐 5）
+    expect(workRow('t6')).toBeNull()
     // 所属项目名后缀
-    expect(within(recentRow('t0') as HTMLElement).getByText('Alpha')).toBeDefined()
+    expect(within(workRow('t0') as HTMLElement).getByText('Alpha')).toBeDefined()
     // 点击 = 打开 tab（activeTaskId 落地）
-    fireEvent.click(within(recentRow('t0') as HTMLElement).getByRole('button'))
+    fireEvent.click(within(workRow('t0') as HTMLElement).getByRole('button'))
     expect(useAppStore.getState().activeTaskId).toBe('t0')
     expect(await screen.findByRole('tab', { name: /任务0/ })).toBeDefined()
   })
 
   it('无任务时不渲染区块', async () => {
     await renderApp([pa], [])
-    expect(screen.queryByText('最近')).toBeNull()
+    expect(screen.queryByTestId('current-work')).toBeNull()
+  })
+
+  it('运行中置顶且等待答复优先；不足 5 条补最近（等待任务排首）', async () => {
+    const tasks = [
+      makeTask({ id: 's0', projectId: 'pa', name: '静0', lastActiveAt: iso(-1 * HOUR) }),
+      makeTask({ id: 's1', projectId: 'pb', name: '静1', lastActiveAt: iso(-2 * HOUR) }),
+      makeTask({ id: 's2', projectId: 'pa', name: '静2', lastActiveAt: iso(-3 * HOUR) }),
+      makeTask({ id: 'rIdle', projectId: 'pa', name: '跑空闲', status: 'running', lastActiveAt: iso(-30 * 60 * 1000) }),
+      makeTask({ id: 'rWait', projectId: 'pb', name: '跑等待', status: 'running', lastActiveAt: iso(-9 * HOUR) })
+    ]
+    await renderApp([pa, pb], tasks)
+    useAppStore.setState({ activityMap: { rWait: 'awaiting' } })
+    const block = await screen.findByTestId('current-work')
+    const ids = Array.from(block.querySelectorAll('li[data-current-work-id]')).map((el) =>
+      el.getAttribute('data-current-work-id')
+    )
+    // 等待答复的运行中任务最先，其次其它运行中，再按最近补满 5
+    expect(ids).toEqual(['rWait', 'rIdle', 's0', 's1', 's2'])
+    expect(block.querySelector('.run-count')?.textContent).toBe('2')
+    expect(block.textContent).toContain('当前工作')
+  })
+
+  it('随作用域过滤：本机域不显示远程项目任务', async () => {
+    const pLocal = makeProject({ id: 'pl', name: 'Local' })
+    const pRemote = makeProject({ id: 'pr', name: 'Remote', connectionId: 'c1' })
+    const tasks = [
+      makeTask({ id: 'loc1', projectId: 'pl', name: '本机任务', lastActiveAt: iso(-1 * HOUR) }),
+      makeTask({ id: 'rem1', projectId: 'pr', name: '远程任务', lastActiveAt: iso(-2 * HOUR) })
+    ]
+    await renderApp([pLocal, pRemote], tasks)
+    useAppStore.setState({
+      connections: [makeConnection({ id: 'c1', name: 'VM' })],
+      sidebarScope: 'local'
+    })
+    await waitFor(() => expect(workRow('loc1')).not.toBeNull())
+    expect(workRow('rem1')).toBeNull()
   })
 })
 

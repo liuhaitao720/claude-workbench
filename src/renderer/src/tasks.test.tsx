@@ -661,12 +661,12 @@ describe('v3.2 事件驱动视觉状态（四态：busy 黄转圈/awaiting 红/i
       makeTask({ id: 'tr1', projectId: 'pg', name: '最近忙', status: 'running' })
     ])
     openTab('tr1') // v0.4.5：最近行同享 tab 开合语义（未开 → closed 灰）
-    const recentDot = document.querySelector('li[data-recent-task-id="tr1"] .status-dot') as HTMLElement
+    const recentDot = document.querySelector('li[data-current-work-id="tr1"] .status-dot') as HTMLElement
     expect(recentDot).not.toBeNull()
     expect(recentDot.getAttribute('data-visual')).toBe('idle')
     fireActivity(api, 'tr1', 'busy')
     expect(
-      (document.querySelector('li[data-recent-task-id="tr1"] .status-dot') as HTMLElement).getAttribute('data-visual')
+      (document.querySelector('li[data-current-work-id="tr1"] .status-dot') as HTMLElement).getAttribute('data-visual')
     ).toBe('busy')
   })
 
@@ -686,7 +686,7 @@ describe('v3.2 事件驱动视觉状态（四态：busy 黄转圈/awaiting 红/i
 
 describe('点击自动恢复（v0.4.1：非 running 任务/最近记录单击 → 自动 --resume 加载上下文）', () => {
   function recentRowEl(id: string): HTMLElement {
-    return document.querySelector(`li[data-recent-task-id="${id}"]`) as HTMLElement
+    return document.querySelector(`li[data-current-work-id="${id}"]`) as HTMLElement
   }
 
   it('stopped 任务行单击（250ms 判别后）→ resumeTask + 开 tab', async () => {

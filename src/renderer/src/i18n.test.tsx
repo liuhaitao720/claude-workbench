@@ -119,7 +119,7 @@ describe('界面语言切换（设置中心 → 全部界面）', () => {
     render(<App />)
     await waitFor(() => expect(document.querySelector('li[data-project-id="p1"]')).toBeDefined())
     expect(screen.getByRole('button', { name: 'Open folder' })).toBeDefined()
-    expect(screen.getByText('Recent')).toBeDefined()
+    expect(screen.getByText('Current work')).toBeDefined() // 2026-12-01：「最近」并入顶部「当前工作」
   })
 
   it('启动时把当前语言同步给 main（App mount → setAppSettings）', async () => {

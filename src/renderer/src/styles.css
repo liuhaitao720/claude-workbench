@@ -3594,3 +3594,9 @@ button {
 
 /* 2026-12-01 v2.11：上下文条「当前使用的模型」值文本（省略号+title 全名） */
 .ctxbar-model{flex:none;min-width:0;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2);font-size:11px}
+
+/* 2026-12-01 owner instruction: sidebar top "Current work" block (design sheet 4.7 run-block)
+   — running tasks pinned to top, filled to 5 with recent, scope-filtered; semi-fixed above the tree */
+.run-block{flex:none;max-height:220px;overflow-y:auto;padding:6px 10px 5px;border-bottom:1px solid var(--border-2)}
+.run-title{display:flex;align-items:center;gap:6px;padding:2px 2px 4px;color:var(--text-4);font-size:11px}
+.run-count{margin-left:2px;padding:0 5px;border-radius:8px;background:var(--bg-sel);color:var(--text-3);font-size:10px;line-height:15px;font-variant-numeric:tabular-nums}

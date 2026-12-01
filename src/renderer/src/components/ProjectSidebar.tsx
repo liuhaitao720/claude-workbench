@@ -18,7 +18,10 @@ import { focusActiveTerminal } from './TerminalPanel'
 import { TaskStatusDot } from './TaskStatusDot'
 
 /** 「最近」区块条数（S6-C）：跨项目按 lastActiveAt 取前 N */
-const RECENT_LIMIT = 5
+// 2026-12-01 所有者指令（对照设计稿 4.7）：顶部「当前工作」——运行中置顶（等待答复优先）、
+// 不足 5 条用最近任务补齐、随作用域过滤；原底部「最近」并入此处移除
+const CURRENT_WORK_MIN = 5
+const CURRENT_WORK_MAX = 10
 
 /**
  * 左侧栏（S6 v0.3 ChatGPT 式改版 + SSH 远程模式 3.7/3.10/3.11）：
@@ -40,6 +43,7 @@ export function ProjectSidebar() {
   const t = useI18n()
   const projects = useAppStore((s) => s.projects)
   const tasks = useAppStore((s) => s.tasks)
+  const activityMap = useAppStore((s) => s.activityMap)
   const connections = useAppStore((s) => s.connections)
   const selectedProjectId = useAppStore((s) => s.selectedProjectId)
   const openProjectFlow = useAppStore((s) => s.openProjectFlow)
@@ -177,17 +181,39 @@ export function ProjectSidebar() {
   // 「最近」区块数据（C）：跨项目 lastActiveAt 前 5（含项目名后缀）——
   // find 返回 undefined（非 null）——判 undefined，孤儿任务过滤掉；
   // 同 lastActiveAt 以 id 定序（评审 F8：不依赖 V8 稳定排序的数组序巧合）
-  const recents = useMemo(() => {
+  // 作用域项目集（与 ProjectTree 的 scope 口径一致）：顶栏列表随「当前服务器」过滤
+  const scopeProjects = useMemo(() => {
+    if (activeScope === 'all') return projects
+    if (activeScope === 'local') return projects.filter((p) => p.connectionId === undefined)
+    return projects.filter((p) => p.connectionId === activeScope)
+  }, [projects, activeScope])
+
+  const currentWork = useMemo(() => {
+    const ids = new Set(scopeProjects.map((p) => p.id))
     const pairs = tasks
       .map((task) => ({ task, project: projects.find((p) => p.id === task.projectId) }))
-      .filter((x): x is { task: TaskRecord; project: ProjectRecord } => x.project !== undefined)
-    pairs.sort(
-      (a, b) =>
-        Date.parse(b.task.lastActiveAt) - Date.parse(a.task.lastActiveAt) ||
-        (a.task.id < b.task.id ? -1 : 1)
-    )
-    return pairs.slice(0, RECENT_LIMIT)
-  }, [tasks, projects])
+      .filter(
+        (x): x is { task: TaskRecord; project: ProjectRecord } =>
+          x.project !== undefined && ids.has(x.task.projectId)
+      )
+    const running = pairs
+      .filter((x) => x.task.status === 'running')
+      .sort(
+        (a, b) =>
+          Number(activityMap[b.task.id] === 'awaiting') - Number(activityMap[a.task.id] === 'awaiting') ||
+          Date.parse(b.task.lastActiveAt) - Date.parse(a.task.lastActiveAt) ||
+          (a.task.id < b.task.id ? -1 : 1)
+      )
+    const fill = pairs
+      .filter((x) => x.task.status !== 'running')
+      .sort(
+        (a, b) =>
+          Date.parse(b.task.lastActiveAt) - Date.parse(a.task.lastActiveAt) ||
+          (a.task.id < b.task.id ? -1 : 1)
+      )
+    const target = Math.min(CURRENT_WORK_MAX, Math.max(CURRENT_WORK_MIN, running.length))
+    return { runningCount: running.length, rows: [...running, ...fill].slice(0, target) }
+  }, [tasks, projects, scopeProjects, activityMap])
 
   const newTaskProject = projects.find((p) => p.id === newTaskProjectId) ?? null
 
@@ -393,17 +419,17 @@ export function ProjectSidebar() {
               />
             </div>
           </div>
-          {/* 搜索态隐藏「最近」（评审 F5）：搜索聚焦树内结果，最近区块与词无关属噪音 */}
-          <ProjectTree query={query} onNewTask={openNewTask} scope={activeScope} />
-          {projects.length === 0 && (
-            <div className="sidebar-empty">{t('sidebar.empty')}</div>
-          )}
-          {query.trim() === '' && recents.length > 0 && (
-            <div className="recent-block">
-              <div className="recent-title">{t('sidebar.recent')}</div>
+          {/* 2026-12-01 所有者指令：顶部「当前工作」（运行中置顶/不足 5 补最近/随作用域）；
+              搜索态隐藏（评审 F5：搜索聚焦树内结果，顶栏与词无关属噪音） */}
+          {query.trim() === '' && currentWork.rows.length > 0 && (
+            <div className="run-block" data-testid="current-work">
+              <div className="run-title" title={t('sidebar.currentWorkHint')}>
+                {t('sidebar.currentWork')}
+                <span className="run-count">{currentWork.runningCount}</span>
+              </div>
               <ul className="recent-list">
-                {recents.map(({ task, project }) => (
-                  <li key={task.id} data-recent-task-id={task.id}>
+                {currentWork.rows.map(({ task, project }) => (
+                  <li key={task.id} data-current-work-id={task.id}>
                     <button
                       type="button"
                       className="recent-row"
@@ -418,6 +444,10 @@ export function ProjectSidebar() {
                 ))}
               </ul>
             </div>
+          )}
+          <ProjectTree query={query} onNewTask={openNewTask} scope={activeScope} />
+          {projects.length === 0 && (
+            <div className="sidebar-empty">{t('sidebar.empty')}</div>
           )}
         </aside>
         {newTaskProject && (
