@@ -64,37 +64,54 @@ describe('第 2 步 W4+ 任务终端上下文条（确认单 4.1–4.4；v2.11 �
     expect(screen.getByTestId('current-model').textContent).toBe('pinned-model')
   })
 
-  it('「切换」按钮 + 探测模型直选：行名=模型名，点击注入 /model；⟳=重启路线；档位别名行不出现', async () => {
+  it('当前模型按钮+值在按钮后；4 档=provider 配置 slotModels；下拉手动切换按钮=「切换」（2026-12-01 指令）', async () => {
     const api = mountLocalTask()
     vi.mocked(api.modelsDetectGet).mockResolvedValue({
       models: ['gateway-model-a', 'gateway-model-b'],
-      slots: {},
+      slots: { opus: 'cfg-opus-1', sonnet: 'cfg-sonnet-1' },
       hasProvider: true,
-      providerName: '网关',
-      remote: false
+      providerName: '网关'
     })
     const btn = await screen.findByTestId('model-btn')
-    expect(btn.textContent).toContain('切换')
+    expect(btn.textContent).toContain('当前模型')
+    // 当前值显示在按钮之后
+    expect(btn.nextElementSibling?.getAttribute('data-testid')).toBe('current-model')
     fireEvent.click(btn)
-    const rows = await screen.findByTestId('model-provider-rows')
-    expect(rows.textContent).toContain('gateway-model-a')
-    expect(rows.textContent).toContain('gateway-model-b')
-    expect(rows.textContent).toContain('网关')
-    expect(screen.queryByTestId('model-slot-opus')).toBeNull()
-    fireEvent.click(within(rows).getByRole('menuitem', { name: 'gateway-model-a' }))
-    expect(api.ptyWrite).toHaveBeenCalledWith('t1', '/model gateway-model-a\r')
-    // 重启路线
-    fireEvent.click(screen.getByTestId('model-btn'))
-    const rows2 = await screen.findByTestId('model-provider-rows')
-    fireEvent.click(within(rows2).getAllByLabelText('以重启会话切换（--resume）')[1] as HTMLElement)
-    await waitFor(() => expect(api.setTaskProvider).toHaveBeenCalledWith('t1', { model: 'gateway-model-b' }))
+    await waitFor(() => expect(api.modelsDetectGet).toHaveBeenCalled())
+    // 4 档=provider 配置值（未配的档不渲染）
+    await waitFor(() => expect(screen.getByTestId('model-slot-opus').textContent).toContain('cfg-opus-1'))
+    expect(screen.getByTestId('model-slot-sonnet').textContent).toContain('cfg-sonnet-1')
+    expect(screen.queryByTestId('model-slot-haiku')).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: /Opus/ }))
+    expect(api.ptyWrite).toHaveBeenCalledWith('t1', '/model cfg-opus-1\r')
+    // 下拉手动切换：按钮名=「切换」
+    fireEvent.click(await screen.findByTestId('model-btn'))
+    const select = await screen.findByTestId('model-select')
+    fireEvent.change(select, { target: { value: 'gateway-model-b' } })
+    fireEvent.click(within(screen.getByTestId('model-detect')).getByRole('button', { name: '切换' }))
+    expect(api.ptyWrite).toHaveBeenCalledWith('t1', '/model gateway-model-b\r')
   })
 
-  it('无探测结果：浮层给设置中心探测引导', async () => {
+  it('当前值匹配套装档位：显示「档位 · 模型名」', async () => {
+    const api = mountLocalTask()
+    // 轮询会回写 usage——让 usage 探针同值返回，防覆盖
+    vi.mocked(api.taskUsageGet).mockResolvedValue({ tokens: 10, model: 'cfg-sonnet-1' })
+    vi.mocked(api.modelsDetectGet).mockResolvedValue({
+      models: [],
+      slots: { sonnet: 'cfg-sonnet-1' },
+      hasProvider: true
+    })
+    act(() => {
+      useAppStore.setState({ usageByTask: { t1: { tokens: 10, model: 'cfg-sonnet-1' } } })
+    })
+    fireEvent.click(await screen.findByTestId('model-btn'))
+    await waitFor(() => expect(screen.getByTestId('current-model').textContent).toContain('cfg-sonnet-1'))
+  })
+
+  it('无探测结果且无档位：浮层给设置中心探测引导', async () => {
     mountLocalTask()
     fireEvent.click(await screen.findByTestId('model-btn'))
-    const rows = await screen.findByTestId('model-provider-rows')
-    expect(rows.textContent).toContain('无探测结果')
+    expect(await screen.findByText(/无探测结果/)).toBeDefined()
   })
 
   it('远程任务：占用显「—」且不轮询（4.2 随第 3 步发版）', async () => {

@@ -16,6 +16,17 @@ import { Icon } from './icons'
 /** 4.4 内置模型窗口表：现行全系 200k */
 const MODEL_WINDOW = 200_000
 
+/** 4 档（2026-12-01 恢复）：行内容=provider 配置 slotModels；标签用 i18n 档位名 */
+const SLOTS: Array<{
+  id: 'opus' | 'sonnet' | 'haiku' | 'fable'
+  labelKey: 'term.model.opus' | 'term.model.sonnet' | 'term.model.haiku' | 'term.model.fable'
+}> = [
+  { id: 'opus', labelKey: 'term.model.opus' },
+  { id: 'sonnet', labelKey: 'term.model.sonnet' },
+  { id: 'haiku', labelKey: 'term.model.haiku' },
+  { id: 'fable', labelKey: 'term.model.fable' }
+]
+
 export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: boolean }): React.JSX.Element {
   const tr = useI18n()
   const usage = useAppStore((s) => s.usageByTask[task.id])
@@ -26,6 +37,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const [detect, setDetect] = useState<ModelsDetectResult | null>(null)
   const [filesOpen, setFilesOpen] = useState(false)
   const [files, setFiles] = useState<DeliverablesResult | null>(null)
+  const [sel, setSel] = useState('')
   const taskCid = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
 
   // 4.2：本机任务前台 2s 轮询；远程不轮询（显示「—」——jsonl 在 VM 侧，随第 3 步发版）
@@ -46,7 +58,10 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     if (!open) return
     let alive = true
     void window.cwb.modelsDetectGet(task.id).then((r) => {
-      if (alive) setDetect(r)
+      if (alive) {
+        setDetect(r)
+        setSel((cur) => (cur === '' ? (r.models[0] ?? '') : cur))
+      }
     })
     return () => {
       alive = false
@@ -94,17 +109,23 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     void window.cwb.downloadRemoteFile(taskCid, target, baseOf(target))
   }
 
-  // 当前使用的模型：会话实测（jsonl）优先 → 任务固定模型 → 「—」
-  const currentModel = usage?.model ?? (task.model !== undefined && task.model !== '' ? task.model : '—')
+  // 4 档=provider 配置 slotModels 原样加载（缺失的档不渲染）；当前值=会话实测→任务固定→空
+  const slotEntries = SLOTS.map((x) => ({ ...x, name: detect?.slots?.[x.id] })).filter(
+    (x): x is (typeof SLOTS)[number] & { name: string } => x.name !== undefined
+  )
+  const currentRaw = usage?.model ?? (task.model !== undefined && task.model !== '' ? task.model : '')
+  const matchedSlot = SLOTS.find((x) => currentRaw !== '' && detect?.slots?.[x.id] === currentRaw)
+  const currentDisplay =
+    matchedSlot !== undefined
+      ? `${tr(matchedSlot.labelKey)} · ${currentRaw}`
+      : currentRaw !== ''
+        ? currentRaw
+        : '—'
 
   return (
     <div className="ctxbar" data-testid="task-ctxbar">
       <span className="path" title={task.cwd}>
         {task.cwd}
-      </span>
-      {/* 当前使用的模型（值文本，非按钮；省略号 + title 全名） */}
-      <span className="ctxbar-model mono" data-testid="current-model" title={currentModel}>
-        {currentModel}
       </span>
       {/* 2026-12-01 所有者指令：「文件」= 交付清单浮层（本机打开文件/目录；远程定位/下载/复制） */}
       <span style={{ position: 'relative', display: 'inline-flex' }}>
@@ -174,7 +195,9 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
           </div>
         )}
       </span>
-      <span style={{ position: 'relative', display: 'inline-flex' }}>
+      <span style={{ position: 'relative', display: 'inline-flex', gap: 6 }}>
+        {/* 2026-12-01 所有者指令：按钮名=当前模型；当前值显示在按钮之后；
+            4 档直接加载 provider 配置的 slotModels；下拉手动切换按钮=「切换」 */}
         <button
           type="button"
           className="ctx-btn"
@@ -186,31 +209,32 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
           onClick={() => setOpen((v) => !v)}
         >
           <Icon name="cpu" size={12} />
-          {tr('term.modelSwitch')}
+          {tr('term.modelCurrentBtn')}
           <Icon name="chevron-down" size={12} />
         </button>
+        <span className="ctxbar-model mono" data-testid="current-model" title={currentRaw !== '' ? currentRaw : undefined}>
+          {currentDisplay}
+        </span>
         {open && (
           <div className="term-model-pop" role="menu" aria-label={tr('term.modelTitle')}>
-            <div className="term-model-rows" data-testid="model-provider-rows">
-              <span className="term-model-detect-label">
-                {tr('term.modelDetected')}
-                {detect?.providerName !== undefined ? ` · ${detect.providerName}` : ''}
-                {detect?.remote === true ? tr('term.modelRemoteTag') : ''}
-              </span>
-              {detect !== null && detect.models.length > 0 ? (
-                detect.models.map((m) => (
-                  <div key={m} className="term-model-row">
+            {slotEntries.length > 0 && (
+              <>
+                {slotEntries.map((m) => (
+                  <div key={m.id} className="term-model-row">
                     <button
                       type="button"
                       role="menuitem"
-                      className="ctx-menu-item mono"
-                      title={m}
+                      className="ctx-menu-item"
+                      data-testid={`model-slot-${m.id}`}
                       onClick={() => {
-                        inject(task.id, m)
+                        inject(task.id, m.name)
                         setOpen(false)
                       }}
                     >
-                      {m}
+                      {tr(m.labelKey)}
+                      <span className="mono" style={{ marginLeft: 'auto', color: 'var(--text-4)', fontSize: 11 }}>
+                        {m.name}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -218,18 +242,65 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                       title={tr('term.modelRestart')}
                       aria-label={tr('term.modelRestart')}
                       onClick={() => {
-                        void restart(task.id, m)
+                        void restart(task.id, m.name)
                         setOpen(false)
                       }}
                     >
                       <Icon name="refresh" size={12} />
                     </button>
                   </div>
-                ))
-              ) : (
-                <span className="term-model-detect-empty">{tr('term.modelNone')}</span>
-              )}
-            </div>
+                ))}
+                <div className="ctx-sep" />
+              </>
+            )}
+            {detect !== null && detect.models.length > 0 ? (
+              <div className="term-model-detect" data-testid="model-detect">
+                <span className="term-model-detect-label">
+                  {tr('term.modelDetected')}
+                  {detect.providerName !== undefined ? ` · ${detect.providerName}` : ''}
+                </span>
+                <div style={{ display: 'flex', gap: 6, padding: '4px 8px' }}>
+                  <select
+                    className="git-dialog-input"
+                    data-testid="model-select"
+                    value={sel}
+                    aria-label={tr('term.modelDetected')}
+                    onChange={(e) => setSel(e.target.value)}
+                  >
+                    {detect.models.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={sel === ''}
+                    onClick={() => {
+                      inject(task.id, sel)
+                      setOpen(false)
+                    }}
+                  >
+                    {tr('term.modelSwitch')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={sel === ''}
+                    title={tr('term.modelRestart')}
+                    onClick={() => {
+                      void restart(task.id, sel)
+                      setOpen(false)
+                    }}
+                  >
+                    <Icon name="refresh" size={12} />
+                  </button>
+                </div>
+              </div>
+            ) : slotEntries.length === 0 ? (
+              <span className="term-model-detect-empty">{tr('term.modelNone')}</span>
+            ) : null}
           </div>
         )}
       </span>

@@ -2421,11 +2421,9 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         }
       }
     }
-    const pinned = task.modelMode !== 'auto' ? task.model || provider?.defaultModel || undefined : undefined
-    const slots: Partial<Record<'sonnet' | 'opus' | 'haiku' | 'fable', string>> = {}
-    for (const s of ['sonnet', 'opus', 'haiku', 'fable'] as const) {
-      slots[s] = pinned ?? provider?.slotModels?.[s] ?? undefined
-    }
+    // 2026-12-01 所有者指令（恢复4档）：档位=provider 配置里的 slotModels 原样加载，
+    // 不再被固定模型/缺省模型覆盖（「当前选中模型」的匹配在 renderer 侧做）
+    const slots: Partial<Record<'sonnet' | 'opus' | 'haiku' | 'fable', string>> = { ...(provider?.slotModels ?? {}) }
     const models = [
       ...new Set([
         ...(provider?.models ?? []),
