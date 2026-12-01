@@ -580,3 +580,22 @@ describe('v2.0.2 拖拽上传修复（提示遮罩纯视觉化 + leave/drop 收�
     await waitFor(() => expect(document.querySelector('.files-dropzone')).toBeNull())
   })
 })
+
+describe('第 2 步 W5+（2026-12-01 所有者指令）：跟随目录迁远程文件面板标题栏', () => {
+  it('标题栏显跟随目录值 + 开关（开关写回 store）', async () => {
+    const api = installCwbMock({ projects: [pRemote], tasks: [tRun], connections: [conn] })
+    render(<App />)
+    const panel = await openPanel(api)
+    act(() => {
+      useAppStore.setState({
+        sshFollowDir: { connectionId: 'c1', path: '/home/dev/app', seq: 1, source: 'explicit' }
+      })
+    })
+    expect(within(panel).getByTestId('files-follow-path').textContent).toBe('/home/dev/app')
+    const toggle = within(panel).getByTestId('files-follow-toggle') as HTMLInputElement
+    const before = useAppStore.getState().sshFollowEnabled
+    expect(toggle.checked).toBe(before)
+    fireEvent.click(toggle)
+    expect(useAppStore.getState().sshFollowEnabled).toBe(!before)
+  })
+})

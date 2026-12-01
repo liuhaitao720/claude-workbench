@@ -3584,3 +3584,7 @@ button {
 .term-model-detect-label{color:var(--text-4);font-size:11px}
 .term-model-detect-empty{color:var(--text-4);font-size:11px;padding:2px 8px 4px}
 .term-model-detect select{flex:1;min-width:0;background:var(--bg-input);color:var(--text-1);border:1px solid var(--border-3);border-radius:6px;padding:3px 6px;font:12px var(--mono)}
+
+/* ── 2026-12-01 所有者指令：跟随目录迁远程文件面板标题栏 ── */
+.files-follow{margin-left:auto;min-width:0;display:inline-flex;align-items:center;gap:6px}
+.files-follow-path{flex:0 1 auto;min-width:0;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-3);font-size:11px}

@@ -174,6 +174,9 @@ export function RemoteFilesPanel({ connectionId }: { connectionId: string }) {
   // v2.1.1 SSH 目录跟随（仅 SSH 控制台内嵌形态消费：seq 变化 → 导航）
   const follow = useAppStore((s) => s.sshFollowDir)
   const followEnabled = useAppStore((s) => s.sshFollowEnabled)
+  const setSshFollowEnabled = useAppStore((s) => s.setSshFollowEnabled)
+  // 2026-12-01 所有者指令：标题栏显示本连接的当前跟随目录（无则「—」）
+  const followPath = follow !== null && follow.connectionId === connectionId ? follow.path : null
   useEffect(() => {
     if (follow === null || follow.connectionId !== connectionId) return
     // 显式定位（项目菜单/任务上下文）恒导航；OSC 7 跟随受开关门控。
@@ -552,6 +555,21 @@ useEffect(() => {
       <div className="files-head">
         <b>{t('files.title')}</b>
         <span className="pill" data-state="on">{connName}</span>
+        {/* 2026-12-01 所有者指令：跟随目录的开关与当前跟随值放标题栏（原在 SSH 控制台工具条） */}
+        <span className="files-follow" title={followPath ?? t('ssh.followHint')}>
+          <span className="files-follow-path mono" data-testid="files-follow-path">
+            {followPath ?? '—'}
+          </span>
+        </span>
+        <label className="ssh-follow-toggle" title={t('ssh.followHint')}>
+          <input
+            type="checkbox"
+            data-testid="files-follow-toggle"
+            checked={followEnabled}
+            onChange={(e) => setSshFollowEnabled(e.target.checked)}
+          />
+          {t('ssh.follow')}
+        </label>
       </div>
       <div className="crumb">
         {crumbParts().map((c, i) => (

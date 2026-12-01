@@ -51,8 +51,6 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
   const openSshConsole = useAppStore((s) => s.openSshConsole)
   const connectFlow = useAppStore((s) => s.connectFlow)
   const uiSplit = useAppStore((s) => s.uiSettings.sshSplit?.[connectionId])
-  const sshFollowEnabled = useAppStore((s) => s.sshFollowEnabled)
-  const setSshFollowEnabled = useAppStore((s) => s.setSshFollowEnabled)
   const openCids = useAppStore((s) => s.sshOpenCids)
   const hostRef = useRef<HTMLDivElement>(null)
   /** 拖拽中的即时值（null=用持久值） */
@@ -135,14 +133,7 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
           </span>
         )}
         {conn?.kind === 'ssh' && <span className="ssh-kind-badge">SSH</span>}
-        <label className="ssh-follow-toggle" title={t('ssh.followHint')}>
-          <input
-            type="checkbox"
-            checked={sshFollowEnabled}
-            onChange={(e) => setSshFollowEnabled(e.target.checked)}
-          />
-          {t('ssh.follow')}
-        </label>
+        {/* 2026-12-01 所有者指令：跟随目录开关迁到远程文件面板标题栏（此处移除） */}
         <span className="conn-pill" data-state={connState}>
           {connState}
         </span>
