@@ -102,4 +102,20 @@ describe('第 2 步 W4 模型与上下文容量（确认单 4.1–4.4）', () =>
     expect(screen.getByTestId('usage-text').textContent).toBe('—')
     expect(api.taskUsageGet).not.toHaveBeenCalled()
   })
+
+  it('固定模型优先于 slotModels（v1.4 语义，2026-12-01 验收修正）：四档全显 pinned 名', async () => {
+    const api = installCwbMock({ projects: [pLocal], tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })] })
+    vi.mocked(api.modelsDetectGet).mockResolvedValue({
+      models: ['pinned-x'],
+      slots: { opus: 'pinned-x', sonnet: 'pinned-x', haiku: 'pinned-x', fable: 'pinned-x' }
+    })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] })
+    })
+    fireEvent.click(await screen.findByTestId('model-btn'))
+    for (const slot of ['opus', 'sonnet', 'haiku', 'fable']) {
+      await waitFor(() => expect(screen.getByTestId(`model-slot-${slot}`).textContent).toContain('pinned-x'))
+    }
+  })
 })

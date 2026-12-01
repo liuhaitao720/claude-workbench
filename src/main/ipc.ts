@@ -2354,15 +2354,55 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     return readUsageSnapshot(sessionFileFor(cwd, sessionId))
   })
 
-  // ── 第 2 步 W4+（2026-12-01 所有者指令）：模型下拉探测 = provider 预设/探测 ∪ 会话观测 + 档位映射 ──
-  ipcMain.handle(IpcChannels.ModelsDetectGet, (_e, taskId: unknown) => {
+  // ── 第 2 步 W4+（2026-12-01 所有者指令；同日验收修正）：模型下拉探测。
+  // provider 解析对齐 resolveProviderEnvFrom 回退链（task.providerId → defaultProviderId）；
+  // 档位生效值 = 固定模型（ANTHROPIC_MODEL，v1.4 语义优先于档位映射）→ slotModels → renderer 内置表；
+  // 探测清单 = provider 预设 ∪ 自动探测（仅预设空时、10 分钟缓存、复用设置中心同探针含代理出口）
+  // ∪ 会话观测 ∪ 缺省/固定模型。
+  const modelsProbeCache = new Map<string, { models: string[]; at: number }>()
+  ipcMain.handle(IpcChannels.ModelsDetectGet, async (_e, taskId: unknown) => {
     if (typeof taskId !== 'string') return { models: [], slots: {} }
     const task = ctx.tasks.list().find((t) => t.id === taskId)
     if (task === undefined) return { models: [], slots: {} }
-    const provider = ctx.providers.state().providers.find((p) => p.id === task.providerId)
+    const registry = ctx.providers.state()
+    const provider =
+      (task.providerId !== undefined && task.providerId !== ''
+        ? registry.providers.find((p) => p.id === task.providerId)
+        : undefined) ??
+      (registry.defaultProviderId !== undefined
+        ? registry.providers.find((p) => p.id === registry.defaultProviderId)
+        : undefined)
     const observed = task.sessionId === '' ? [] : readObservedModels(sessionFileFor(task.cwd, task.sessionId))
-    const models = [...new Set([...(provider?.models ?? []), ...observed])]
-    return { models, slots: provider?.slotModels ?? {} }
+    let probed: string[] = []
+    if (provider !== undefined && provider.models.length === 0) {
+      const cached = modelsProbeCache.get(provider.id)
+      if (cached !== undefined && Date.now() - cached.at < 10 * 60_000) {
+        probed = cached.models
+      } else {
+        try {
+          const r = await ctx.probeProviderModels(provider.id)
+          probed = r.ok === true ? (r.models ?? []) : []
+          modelsProbeCache.set(provider.id, { models: probed, at: Date.now() })
+        } catch {
+          probed = []
+        }
+      }
+    }
+    const pinned = task.modelMode !== 'auto' ? task.model || provider?.defaultModel || undefined : undefined
+    const slots: Partial<Record<'sonnet' | 'opus' | 'haiku' | 'fable', string>> = {}
+    for (const s of ['sonnet', 'opus', 'haiku', 'fable'] as const) {
+      slots[s] = pinned ?? provider?.slotModels?.[s] ?? undefined
+    }
+    const models = [
+      ...new Set([
+        ...(provider?.models ?? []),
+        ...probed,
+        ...observed,
+        ...(provider?.defaultModel !== undefined && provider.defaultModel !== '' ? [provider.defaultModel] : []),
+        ...(task.model !== undefined && task.model !== '' ? [task.model] : [])
+      ])
+    ]
+    return { models, slots }
   })
 
   // v0.9 S13 会话导入（addProject 已自动调用；此为项目菜单手动触发/重扫入口）
