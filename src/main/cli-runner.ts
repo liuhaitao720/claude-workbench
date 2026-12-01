@@ -87,7 +87,7 @@ export function tokenizeCommand(input: string): string[] {
 
 /** 首 token 是否指向 claude（裸命令 claude，或任意路径形态的 claude.cmd/claude.exe/
  *  claude——v1.3 Linux 无扩展名全路径，如 /home/u/.local/bin/claude） */
-function isClaudeToken(token: string): boolean {
+export function isClaudeCliToken(token: string): boolean {
   if (token === 'claude') return true
   const base = token.split(/[\\/]/).pop() ?? token
   return base === 'claude.cmd' || base === 'claude.exe' || base === 'claude'
@@ -115,7 +115,7 @@ export function validateClaudeCommand(
   const tokens = tokenizeCommand(input)
   if (tokens.length === 0) throw new Error(t('cli.errEmpty'))
   const first = tokens[0] ?? ''
-  if (!isClaudeToken(first)) {
+  if (!isClaudeCliToken(first)) {
     throw new Error(t('cli.errNotClaude', { word: first }))
   }
   const subcommand = tokens[1]

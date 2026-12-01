@@ -423,6 +423,44 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     expect(fallback.top).toBeGreaterThan(500)
   })
 
+  it('CodeBuddy 任务弹窗：原生模型面板 + 积分余额行，官网入口打开用量页（不注入 /status、不解析 PTY）', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 'cb1', projectId: 'pl', name: 'CB', agentId: 'codebuddy', status: 'running' })]
+    })
+    vi.mocked(api.modelsDetectGet).mockResolvedValue({ models: ['hy4flash'], slots: {}, hasProvider: false })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 'cb1', openTaskIds: ['cb1'] })
+    })
+    fireEvent.click(await screen.findByTestId('model-btn'))
+    expect(await screen.findByTestId('model-native-panel')).toBeDefined()
+    // CodeBuddy：费率与当前模型不再显示；按钮文案改动词「切换」
+    expect(screen.queryByTestId('model-rate-btn')).toBeNull()
+    expect(screen.queryByTestId('current-model')).toBeNull()
+    expect(screen.getByTestId('model-btn').textContent).toContain('切换')
+    expect(screen.getByTestId('model-btn').textContent).not.toContain('当前模型')
+    expect(screen.getByTestId('credit-value').textContent).toBe('—')
+    fireEvent.click(screen.getByTestId('credit-open-btn'))
+    expect(api.openExternal).toHaveBeenCalledWith('https://www.codebuddy.cn/home/')
+    expect(api.ptyWrite).not.toHaveBeenCalledWith('cb1', '/status\r')
+  })
+
+  it('CodeBuddy 任务文件浮窗：会话写入可见（交付清单为空时也有内容）', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 'cb2', projectId: 'pl', name: 'CB2', agentId: 'codebuddy', status: 'running' })]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({ files: [], sessionWrites: ['/p/codebuddy-out.md'] })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 'cb2', openTaskIds: ['cb2'] })
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('session-write-row')).toBeDefined())
+    expect(screen.getByTestId('session-write-row').textContent).toContain('codebuddy-out.md')
+  })
+
   it('下载启动失败（主进程返回 null）：留失败记录', async () => {
     const api = installCwbMock({
       projects: [pRemote],

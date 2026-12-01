@@ -3,6 +3,7 @@ import type {
   AnswerPendingInfo,
   AnswerResolvedEvent,
   AnswerRuntimeState,
+  AgentId,
   AttentionKind,
   DesktopNotifyFlags,
   TaskAttentionEvent,
@@ -13,6 +14,7 @@ import type {
   CreateTaskOptions,
   DiffFileDetail,
   DiffFileEntry,
+  HandoffSuggestEvent,
   ProjectRecord,
   ProviderRegistryState,
   PtyDataEvent,
@@ -143,6 +145,8 @@ export interface SidebarPrefs {
    * 消费点仍以 `?? defaultDesktopNotifyFlags()` 兜底。
    */
   desktopNotify?: DesktopNotifyFlags
+  /** P3：新建任务默认 agent CLI（经 getAppSettings 白名单读入） */
+  defaultAgentId?: AgentId
 }
 
 /** v2.0.1 侧栏作用域（用户确认原型 design/sidebar-scope-v2.html）：
@@ -165,6 +169,7 @@ export type SettingsSectionId =
   | 'connections'
   | 'providers'
   | 'cli'
+  | 'agents'
   | 'proxy'
   | 'notify'
   | 'skills'
@@ -782,6 +787,8 @@ interface AppState {
   reviewActive: boolean
   /** 任务结束审查提示（main ReviewHint 推送；toast 消费，点开或超时清除） */
   reviewHint: ReviewHintEvent | null
+  /** T1：上下文交接建议（TokenGovernor 推送；HandoffToast 消费） */
+  handoffSuggest: HandoffSuggestEvent | null
   /** 打开/激活审查（同目标幂等激活；异目标重拉清单）。cwd 缺省=项目根 */
   openGitPanel: (projectId: string) => void
   activateGit: () => void
@@ -797,6 +804,12 @@ interface AppState {
   refreshReview: () => Promise<void>
   /** 关闭审查提示 toast */
   dismissReviewHint: () => void
+  /** T1：关闭交接提示 */
+  dismissHandoff: () => void
+  /** T1：交接动作（切换并交接 / 稍后 / 仅压缩） */
+  handoffCreateFlow: (taskId: string) => Promise<void>
+  handoffSnoozeFlow: (taskId: string) => Promise<void>
+  handoffCompactFlow: (taskId: string) => Promise<void>
 
   // ── v2.2.0 手机答复（待答复横幅 + 通道状态）────────────────────────────
   /** 待答复条目（本地挂起与远程挂起合并；resolved 到达按 pendingId 清除） */
@@ -896,6 +909,8 @@ interface AppState {
   loadConnectionsFlow: () => Promise<void>
   /** 侧栏持久化键拉取（getAppSettings → uiSettings；loadAll 独立调用） */
   loadSidebarPrefs: () => Promise<void>
+  /** P3：持久化新建任务默认 agent CLI */
+  setDefaultAgent: (id: AgentId) => Promise<void>
   /** 新增/编辑连接档案；失败返回 null（具体错误文案落 connectionSaveError） */
   saveConnectionFlow: (input: ConnectionRecord) => Promise<ConnectionRecord | null>
   /**
@@ -1090,6 +1105,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           sidebarCollapsedPersist: s.sidebarCollapsedPersist === true,
           serverNodesCollapsed: s.serverNodesCollapsed ?? {},
           sshGroupCollapsed: s.sshGroupCollapsed ?? {},
+          ...(typeof s.defaultAgentId === 'string' ? { defaultAgentId: s.defaultAgentId } : {}),
         ...(s.sshSplit !== undefined ? { sshSplit: s.sshSplit } : {}),
           // v2.3.0：本对象整体替换 uiSettings——新键必须写进这个字面量，否则写了读不回。
           // 存储语义「缺省不落键」：读回时经 resolve 补齐成完整开关组
@@ -1100,6 +1116,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
       })
     } catch (err) {
       console.error('[cwb] loadSidebarPrefs failed:', err)
+    }
+  },
+
+  setDefaultAgent: async (id) => {
+    try {
+      await window.cwb.setAppSettings({ defaultAgentId: id })
+      set((s) => ({ uiSettings: { ...s.uiSettings, defaultAgentId: id } }))
+    } catch (err) {
+      console.error('[cwb] setDefaultAgent failed:', err)
     }
   },
 
@@ -1400,6 +1425,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   dismissReviewHint: () => set({ reviewHint: null }),
+
+  handoffSuggest: null,
+  dismissHandoff: () => set({ handoffSuggest: null }),
+  handoffCreateFlow: async (taskId) => {
+    try {
+      await window.cwb.handoffCreate(taskId)
+      set({ handoffSuggest: null })
+    } catch (err) {
+      console.error('[cwb] handoffCreate failed:', err)
+    }
+  },
+  handoffSnoozeFlow: async (taskId) => {
+    await window.cwb.handoffSnooze(taskId)
+    set({ handoffSuggest: null })
+  },
+  handoffCompactFlow: async (taskId) => {
+    await window.cwb.handoffCompactNow(taskId)
+    set({ handoffSuggest: null })
+  },
 
   // ── v2.2.0 手机答复 ────────────────────────────────────────────────
   applyAnswerPending: (info) => {
@@ -1958,7 +2002,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const t = get().tasks.find((x) => x.id === taskId)
     if (t === undefined || t.sessionId === undefined || t.sessionId === '') return
     try {
-      const snap = await window.cwb.taskUsageGet(t.cwd, t.sessionId)
+      const snap = await window.cwb.taskUsageGet(t.cwd, t.sessionId, t.agentId, t.id)
       set((s) => ({ usageByTask: { ...s.usageByTask, [taskId]: snap } }))
     } catch {
       /* 读失败保留旧值（占用条不闪） */
@@ -2265,6 +2309,10 @@ export function initListeners(): () => void {
   const offReviewHint = window.cwb.onReviewHint?.((e) => {
     useAppStore.setState({ reviewHint: e })
   })
+  // T1：上下文交接建议（toast 消费；响应后由 store 清除）
+  const offHandoff = window.cwb.onHandoffSuggest?.((e) => {
+    useAppStore.setState({ handoffSuggest: e })
+  })
   // v2.2.0 手机答复：待答复横幅 / 已处理 / 通道状态
   const offAnswerPending = window.cwb.onAnswerPending?.((e) => {
     useAppStore.getState().applyAnswerPending(e)
@@ -2343,6 +2391,7 @@ export function initListeners(): () => void {
     offConnState()
     offServerLog()
     offReviewHint?.()
+    offHandoff?.()
     offAnswerPending?.()
     offAnswerResolved?.()
     offAnswerState?.()

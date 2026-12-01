@@ -11,6 +11,7 @@ import type { ConnectionTestResult,
   ConnectionStateChangedEvent,
   CreateTaskOptions,
   CWBApi,
+  HandoffSuggestEvent,
   NotifyConfig,
   NotifyEventFlags,
   NotifyFailedEvent,
@@ -99,6 +100,7 @@ export function makeTask(t: Partial<TaskRecord> = {}): TaskRecord {
     createdAt: t.createdAt ?? now,
     lastActiveAt: t.lastActiveAt ?? now,
     // v1.4：透传任务级 provider/model（Partial 里给什么带什么——undefined 不落键）
+    ...(t.agentId !== undefined && t.agentId !== '' ? { agentId: t.agentId } : {}),
     ...(t.providerId !== undefined && t.providerId !== '' ? { providerId: t.providerId } : {}),
     ...(t.model !== undefined && t.model !== '' ? { model: t.model } : {}),
     ...(t.modelMode === 'auto' ? { modelMode: 'auto' as const } : {})
@@ -533,6 +535,10 @@ export function installCwbMock(
       hunks: []
     })),
     onReviewHint: vi.fn((_cb: (e: ReviewHintEvent) => void) => () => {}),
+    onHandoffSuggest: vi.fn((_cb: (e: HandoffSuggestEvent) => void) => () => {}),
+    handoffCreate: vi.fn(async () => makeTask({ id: 'handoff-new' })),
+    handoffSnooze: vi.fn(async () => undefined),
+    handoffCompactNow: vi.fn(async () => undefined),
     // v2.1.0 SSH 纯终端（回调捕获数组同先例；默认 open 成功）
     openSshShell: vi.fn(async () => ({ ok: true })),
     writeSshShell: vi.fn(),
@@ -568,6 +574,7 @@ export function installCwbMock(
       return () => {}
     }),
     taskUsageGet: vi.fn(async () => ({ tokens: null, model: null })),
+    remoteTaskUsageGet: vi.fn(async () => ({ tokens: null, model: null })),
     modelsDetectGet: vi.fn(async () => ({ models: [], slots: {} })),
     deliverablesGet: vi.fn(async () => ({ files: [] })),
     reportSmoke: vi.fn()

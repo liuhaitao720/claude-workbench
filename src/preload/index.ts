@@ -14,6 +14,7 @@ import type {
   CliOutputEvent,
   DiffFileDetail,
   DiffListResult,
+  HandoffSuggestEvent,
   LocalProxyStatus,
   NotifyConfig,
   NotifyEventFlags,
@@ -383,6 +384,18 @@ const api: CWBApi = {
     ipcRenderer.on(IpcChannels.ReviewHint, listener)
     return () => ipcRenderer.removeListener(IpcChannels.ReviewHint, listener)
   },
+  // T1 上下文交接
+  onHandoffSuggest: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, e: HandoffSuggestEvent): void => cb(e)
+    ipcRenderer.on(IpcChannels.HandoffSuggest, listener)
+    return () => ipcRenderer.removeListener(IpcChannels.HandoffSuggest, listener)
+  },
+  handoffCreate: (taskId) =>
+    ipcRenderer.invoke(IpcChannels.HandoffCreate, taskId) as Promise<TaskRecord>,
+  handoffSnooze: (taskId) =>
+    ipcRenderer.invoke(IpcChannels.HandoffSnooze, taskId) as Promise<void>,
+  handoffCompactNow: (taskId) =>
+    ipcRenderer.invoke(IpcChannels.HandoffCompactNow, taskId) as Promise<void>,
   // v2.1.0 SSH 纯终端
   openSshShell: (connectionId, wantSid) =>
     ipcRenderer.invoke(IpcChannels.SshShellOpen, connectionId, wantSid) as Promise<{
@@ -429,8 +442,17 @@ const api: CWBApi = {
     return () => ipcRenderer.removeListener(IpcChannels.TermLocalExit, listener)
   },
   // ── 第 2 步 W4 上下文占用（确认单 4.2）─────────────────────────────
-  taskUsageGet: (cwd, sessionId) =>
-    ipcRenderer.invoke(IpcChannels.TaskUsageGet, cwd, sessionId) as Promise<TaskUsageSnapshot>,
+  taskUsageGet: (cwd, sessionId, agentId, taskId) =>
+    ipcRenderer.invoke(IpcChannels.TaskUsageGet, cwd, sessionId, agentId, taskId) as Promise<TaskUsageSnapshot>,
+  remoteTaskUsageGet: (connectionId, cwd, sessionId, agentId, taskId) =>
+    ipcRenderer.invoke(
+      IpcChannels.RemoteTaskUsageGet,
+      connectionId,
+      cwd,
+      sessionId,
+      agentId,
+      taskId
+    ) as Promise<TaskUsageSnapshot>,
   modelsDetectGet: (taskId) =>
     ipcRenderer.invoke(IpcChannels.ModelsDetectGet, taskId) as Promise<ModelsDetectResult>,
   deliverablesGet: (taskId) =>

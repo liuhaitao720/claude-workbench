@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { EVENT_CHANNELS, IpcChannels } from '../shared/ipc-channels'
 import { translate } from '../shared/i18n'
 import type {
@@ -93,7 +93,16 @@ import { createLocalProxy, type LocalProxyHandle } from './local-proxy'
 import { mainLanguage, setMainLanguage } from './language'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
 import { TermLocalManager, type TermLocalSession } from './term-local'
-import { readUsageSnapshot, readObservedModels, sessionFileFor, readWrittenFiles } from './claude-usage'
+import {
+  readUsageSnapshot,
+  readObservedModels,
+  readRecentUserTexts,
+  sessionFileFor,
+  readWrittenFiles
+} from './claude-usage'
+import { getAdapter } from './agents/registry'
+import { codebuddyProjectDirName } from './agents/codebuddy'
+import { TokenGovernor, type PersistedState } from './token-governor'
 import { parseDeliverables, sortByMtimeDesc } from './deliverables'
 import type { PtyBackend } from './pty-backend'
 import { RemotePtyHub } from './remote-pty'
@@ -1370,6 +1379,8 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       project.connectionId !== undefined && project.connectionId !== ''
         ? project.connectionId
         : undefined
+    // P1/P2：默认 claude；codebuddy 本地与远程均走适配器（远程平台 Auth 在 VM 侧完成）
+    const agentId = opts.agentId ?? 'claude'
     let cwd = project.dir
     let worktreePath: string | undefined
     if (opts.isolation === 'worktree') {
@@ -1389,38 +1400,63 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
         // settings 写 VM 入 try：失败与 spawn 失败同路径清理（评审 #5 同语义）。
         // v1.6.0：provider env 自 VM 侧注册表解析并入 settings（用户指令——远程
         // 模型配置存 VM；S5 3.3=A 的「不注入」升级为「注入值源自 VM 文件」）
-        const remoteEnv = await resolveRemoteProviderEnv(
-          remoteCid,
-          opts.providerId,
-          opts.model,
-          opts.modelMode
-        )
+        const agent = getAdapter(agentId)
+        // codebuddy 走平台 Auth：不注入任何 ANTHROPIC_*，envDenylist 按 agent 下发到 VM
+        const remoteEnv =
+          agentId === 'claude'
+            ? await resolveRemoteProviderEnv(remoteCid, opts.providerId, opts.model, opts.modelMode)
+            : undefined
         const settingsPath = await buildRemoteSettings(remoteCid, taskId, remoteEnv)
-        await remotePty.managerFor(remoteCid).spawnClaude(
+        const remoteArgs =
+          agentId === 'claude'
+            ? buildNewSessionArgs(taskId, name, {
+                skipPermissions: opts.skipPermissions,
+                settingsPath
+              })
+            : agent.buildArgs({
+                sessionId: taskId,
+                name,
+                skipPermissions: opts.skipPermissions,
+                settingsPath,
+                model: opts.model
+              })
+        await remotePty.managerFor(remoteCid).spawnClaudeWithOutcome(
           taskId,
-          buildNewSessionArgs(taskId, name, {
-            skipPermissions: opts.skipPermissions,
-            settingsPath
-          }),
+          remoteArgs,
           cwd,
-          undefined,
           name, // v2.0.2：任务名随 spawn 上行（服务器侧 webhook 推送文案）
-          projects.get(projectId)?.name // v2.2.1：项目名（推送「任务（项目）」）
+          projects.get(projectId)?.name, // v2.2.1：项目名（推送「任务（项目）」）
+          {
+            // claude 仍走 manager 的 CWB_REMOTE_CLAUDE_BIN 解析（测试/运维缝不动）
+            ...(agentId === 'claude' ? {} : { bin: agent.remoteBin() }),
+            envDenylist: agent.envDenylist()
+          }
         )
       } else {
         // settings 写盘入 try：失败与 spawn 失败同路径清理 worktree/states（评审 #5）
         const settingsPath = await activity.buildSettings(taskId)
-        // v1.4：任务指定 provider/model/modelMode（缺省走默认链）→ spawn env 注入
-        const providerEnv = resolveProviderEnv(opts.providerId, opts.model, opts.modelMode)
-        await pty.spawnClaude(
-          taskId,
-          buildNewSessionArgs(taskId, name, {
+        if (agentId === 'claude') {
+          // v1.4：任务指定 provider/model/modelMode（缺省走默认链）→ spawn env 注入
+          const providerEnv = resolveProviderEnv(opts.providerId, opts.model, opts.modelMode)
+          await pty.spawnClaude(
+            taskId,
+            buildNewSessionArgs(taskId, name, {
+              skipPermissions: opts.skipPermissions,
+              settingsPath
+            }),
+            cwd,
+            providerEnv
+          )
+        } else {
+          // P1：其它 agent 经适配器装配（平台 Auth，不注入 providerEnv）
+          await localPty.spawnAgent(taskId, getAdapter(agentId), {
+            sessionId: taskId,
+            name,
             skipPermissions: opts.skipPermissions,
-            settingsPath
-          }),
-          cwd,
-          providerEnv
-        )
+            settingsPath,
+            model: opts.model
+          }, cwd)
+        }
       }
     } catch (err) {
       // spawn 失败不留孤儿 worktree/settings（尽力清理）
@@ -1437,6 +1473,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     const now = new Date().toISOString()
     const record: TaskRecord = {
       id: taskId,
+      agentId,
       projectId,
       name,
       sessionId: taskId,
@@ -1475,22 +1512,36 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     try {
       if (remoteCid !== undefined) {
         // v1.6.0：resume 同 createTask——远程 provider env 解析并入 settings 重写
-        const remoteEnv = await resolveRemoteProviderEnv(
-          remoteCid,
-          task.providerId,
-          task.model,
-          task.modelMode
-        )
+        const agent = getAdapter(task.agentId)
+        const remoteEnv =
+          (task.agentId ?? 'claude') === 'claude'
+            ? await resolveRemoteProviderEnv(remoteCid, task.providerId, task.model, task.modelMode)
+            : undefined
         const settingsPath = await buildRemoteSettings(remoteCid, task.id, remoteEnv)
+        const remoteArgs =
+          (task.agentId ?? 'claude') === 'claude'
+            ? buildResumeArgs(task.sessionId, task.name, {
+                skipPermissions: task.skipPermissions === true,
+                settingsPath
+              })
+            : agent.buildArgs({
+                sessionId: task.sessionId,
+                name: task.name,
+                resume: true,
+                skipPermissions: task.skipPermissions === true,
+                settingsPath,
+                model: task.model
+              })
         const outcome = await remotePty.managerFor(remoteCid).spawnClaudeWithOutcome(
           task.id,
-          buildResumeArgs(task.sessionId, task.name, {
-            skipPermissions: task.skipPermissions === true,
-            settingsPath
-          }),
+          remoteArgs,
           task.cwd,
           task.name, // v2.2.1 修复：resume 未传名——服务器推送显示 id
-          projects.get(task.projectId)?.name
+          projects.get(task.projectId)?.name,
+          {
+            ...((task.agentId ?? 'claude') === 'claude' ? {} : { bin: agent.remoteBin() }),
+            envDenylist: agent.envDenylist()
+          }
         )
         // v2.3.0（确认单 1.1，恢复后再挂）：接回的是 server 侧存活任务（断连时的停止请求
         // 压不出去、重启即丢 → 本地 stopped 而进程仍活；重连只认领 running 记录）。旧进程
@@ -1501,17 +1552,33 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
         if (outcome === 'attached') activity.markGenerationPending(task.id)
       } else {
         const settingsPath = await activity.buildSettings(task.id)
-        // v1.4：沿用任务记录的 provider/model 元数据（与 skipPermissions 同语义——切换在下次恢复生效）
-        const providerEnv = resolveProviderEnv(task.providerId, task.model, task.modelMode)
-        await pty.spawnClaude(
-          task.id,
-          buildResumeArgs(task.sessionId, task.name, {
-            skipPermissions: task.skipPermissions === true,
-            settingsPath
-          }),
-          task.cwd,
-          providerEnv
-        )
+        if ((task.agentId ?? 'claude') === 'claude') {
+          // v1.4：沿用任务记录的 provider/model 元数据（与 skipPermissions 同语义——切换在下次恢复生效）
+          const providerEnv = resolveProviderEnv(task.providerId, task.model, task.modelMode)
+          await pty.spawnClaude(
+            task.id,
+            buildResumeArgs(task.sessionId, task.name, {
+              skipPermissions: task.skipPermissions === true,
+              settingsPath
+            }),
+            task.cwd,
+            providerEnv
+          )
+        } else {
+          await localPty.spawnAgent(
+            task.id,
+            getAdapter(task.agentId),
+            {
+              sessionId: task.sessionId,
+              name: task.name,
+              resume: true,
+              skipPermissions: task.skipPermissions === true,
+              settingsPath,
+              model: task.model
+            },
+            task.cwd
+          )
+        }
       }
     } catch (err) {
       // spawn 失败清理 settings/内存态（评审 #4，与 createTask 对称）
@@ -1763,6 +1830,33 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
  */
 export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppContext {
   const { projects, tasks, pty, activity, smokeReports } = ctx
+
+  // T1 Token 治理：用量读取（本机/远程）驱动采样与压缩/交接判定
+  const tokenStatsPath = join(app.getPath('userData'), 'token-stats.json')
+  const loadTokenStats = (): Record<string, PersistedState> => {
+    try {
+      return JSON.parse(readFileSync(tokenStatsPath, 'utf8')) as Record<string, PersistedState>
+    } catch {
+      return {}
+    }
+  }
+  const saveTokenStats = (all: Record<string, PersistedState>): void => {
+    try {
+      writeFileSync(tokenStatsPath, JSON.stringify(all), 'utf8')
+    } catch {
+      /* 统计落盘失败不阻断任务 */
+    }
+  }
+  const tokenGovernor = new TokenGovernor({
+    now: Date.now,
+    load: loadTokenStats,
+    save: saveTokenStats,
+    write: (taskId, data) => pty.write(taskId, data),
+    compactCommand: (instruction, taskId) => {
+      const task = tasks.get(taskId)
+      return getAdapter(task?.agentId).compactCommand(instruction)
+    }
+  })
 
   // S2 连接档案存储（S5 起为远程上下文裁定/远端 sudo 密码解析的前置依赖——创建前移）
   const connectionsStore = new ConnectionsStore(app.getPath('userData'), electronSafeStorage())
@@ -2361,11 +2455,138 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   ipcMain.handle(IpcChannels.TermLocalList, (): TermLocalSession[] => ctx.termLocal.list())
 
   // ── 第 2 步 W4 上下文占用（确认单 4.2：本机 jsonl 尾读；远程随第 3 步发版）──
-  ipcMain.handle(IpcChannels.TaskUsageGet, (_e, cwd: unknown, sessionId: unknown) => {
-    if (typeof cwd !== 'string' || typeof sessionId !== 'string' || sessionId === '') {
-      return { tokens: null, model: null }
+  ipcMain.handle(
+    IpcChannels.TaskUsageGet,
+    (_e, cwd: unknown, sessionId: unknown, agentId?: unknown, taskId?: unknown) => {
+      if (typeof cwd !== 'string' || typeof sessionId !== 'string' || sessionId === '') {
+        return { tokens: null, model: null }
+      }
+      // P1：按任务 agent 取适配器（缺省 claude，返回值与改造前一致）
+      const agent = getAdapter(typeof agentId === 'string' ? agentId : undefined)
+      const snap = readUsageSnapshot(agent.sessionFile(cwd, sessionId), (line) => agent.parseUsageLine(line))
+      // T1：采样驱动治理（仅在 frontmost 任务轮询到用量时发生）
+      if (typeof taskId === 'string' && taskId !== '') {
+        const decision = tokenGovernor.observe(taskId, snap)
+        if (decision.handoff !== undefined) broadcast(IpcChannels.HandoffSuggest, decision.handoff)
+      }
+      return snap
     }
-    return readUsageSnapshot(sessionFileFor(cwd, sessionId))
+  )
+
+  // P2：远程任务上下文占用——VM 侧会话 jsonl 尾读，按 agent 解析（claude/codebuddy 目录不同）
+  ipcMain.handle(
+    IpcChannels.RemoteTaskUsageGet,
+    async (_e, cid: unknown, cwd: unknown, sessionId: unknown, agentId?: unknown, taskId?: unknown) => {
+      const empty = { tokens: null, model: null }
+      if (
+        typeof cid !== 'string' ||
+        typeof cwd !== 'string' ||
+        typeof sessionId !== 'string' ||
+        sessionId === ''
+      ) {
+        return empty
+      }
+      try {
+        const agent = getAdapter(typeof agentId === 'string' ? agentId : undefined)
+        const enc =
+          agent.id === 'codebuddy' ? codebuddyProjectDirName(cwd) : cwd.replace(/[^a-zA-Z0-9]/g, '-')
+        const root = agent.id === 'codebuddy' ? '$HOME/.codebuddy/projects' : '$HOME/.claude/projects'
+        const quotedSid = `"${sessionId.replace(/["\\$`]/g, '\\$&')}"`
+        const cmd = `f="${root}/${enc}/${quotedSid}.jsonl"; [ -f "$f" ] || exit 0; tail -c 524288 "$f"`
+        const r = await ctx.connection.exec(cid, cmd)
+        const lines = r.stdout.split('\n')
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const snap = agent.parseUsageLine(lines[i] ?? '')
+          if (snap !== null) {
+            if (typeof taskId === 'string' && taskId !== '') {
+              const decision = tokenGovernor.observe(taskId, snap)
+              if (decision.handoff !== undefined) broadcast(IpcChannels.HandoffSuggest, decision.handoff)
+            }
+            return { tokens: snap.tokens, model: snap.model }
+          }
+        }
+      } catch {
+        /* VM 侧读失败——占用条显示「—」，不阻断 */
+      }
+      return empty
+    }
+  )
+
+  // ── T1 上下文交接：建议响应 + handoff.md + 续接任务 ──────────────────
+  const buildHandoffContent = (task: TaskRecord): string => {
+    const file = sessionFileFor(task.cwd, task.sessionId)
+    const lines = [
+      '# 上下文交接',
+      '',
+      `- 原任务：${task.name}（${task.id}）`,
+      `- 工作目录：${task.cwd}`,
+      `- Agent CLI：${task.agentId ?? 'claude'}`,
+      `- 生成时间：${new Date().toISOString()}`,
+      '',
+      '## 待续诉求（最近用户输入，最新在前）',
+      ''
+    ]
+    try {
+      const texts = readRecentUserTexts(file)
+      lines.push(...(texts.length === 0 ? ['(无)'] : texts.map((x, i) => `${i + 1}. ${x}`)))
+    } catch {
+      lines.push('(读取失败)')
+    }
+    lines.push('', '## 近期写入文件', '')
+    try {
+      const written = readWrittenFiles(file)
+      lines.push(...(written.length === 0 ? ['(无)'] : written.slice(0, 20).map((p) => `- ${p}`)))
+    } catch {
+      lines.push('(读取失败)')
+    }
+    lines.push('', '## 下一步', '', '- 先读本文件，再按「待续诉求」继续开发；必要时查看原任务会话 jsonl。', '')
+    return lines.join('\n')
+  }
+
+  ipcMain.handle(IpcChannels.HandoffSnooze, (_e, taskId: unknown) => {
+    if (typeof taskId === 'string' && taskId !== '') tokenGovernor.snooze(taskId)
+  })
+
+  ipcMain.handle(IpcChannels.HandoffCompactNow, (_e, taskId: unknown) => {
+    if (typeof taskId === 'string' && taskId !== '') {
+      const decision = tokenGovernor.compactNow(taskId)
+      if (decision.handoff !== undefined) broadcast(IpcChannels.HandoffSuggest, decision.handoff)
+    }
+  })
+
+  ipcMain.handle(IpcChannels.HandoffCreate, async (_e, taskId: unknown) => {
+    if (typeof taskId !== 'string' || taskId === '') throw new Error('taskId required')
+    const task = ctx.tasks.get(taskId)
+    if (task === undefined) throw new Error('task not found')
+    const content = buildHandoffContent(task)
+    const remoteCid = ctx.projects.get(task.projectId)?.connectionId
+    if (remoteCid !== undefined && remoteCid !== '') {
+      try {
+        const sftp = await ctx.connection.sftp(remoteCid)
+        await sftp.writeFile!(`${task.cwd}/.cwb/handoff.md`, content)
+      } catch {
+        /* VM 侧写失败不阻断续接任务 */
+      }
+    } else {
+      try {
+        mkdirSync(join(task.cwd, '.cwb'), { recursive: true })
+        writeFileSync(join(task.cwd, '.cwb', 'handoff.md'), content, 'utf8')
+      } catch {
+        /* 本地写失败不阻断续接任务 */
+      }
+    }
+    const created = await ctx.createTask(task.projectId, `${task.name} · 续`, {
+      isolation: task.worktreePath !== undefined ? 'worktree' : 'shared',
+      ...(task.agentId !== undefined ? { agentId: task.agentId } : {}),
+      ...(task.providerId !== undefined ? { providerId: task.providerId } : {}),
+      ...(task.model !== undefined ? { model: task.model } : {}),
+      ...(task.modelMode !== undefined ? { modelMode: task.modelMode } : {}),
+      ...(task.skipPermissions === true ? { skipPermissions: true } : {})
+    })
+    const saved = ctx.tasks.upsert({ ...created, handoffFrom: task.id })
+    broadcast(IpcChannels.TaskUpdate, saved)
+    pty.write(saved.id, `请阅读 .cwb/handoff.md，接续「${task.name}」的未完工作。\r`)
+    return saved
   })
 
   // ── 第 2 步 W4+（2026-12-01 所有者指令；同日验收修正）：模型下拉探测。
@@ -2398,10 +2619,12 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       (registry.defaultProviderId !== undefined
         ? registry.providers.find((p) => p.id === registry.defaultProviderId)
         : undefined)
+    // 2026-12-01：观测模型按任务 agent 取会话文件——claude 走 ~/.claude、codebuddy 走
+    // ~/.codebuddy（适配器 sessionFile）；否则 codebuddy 任务无 provider 时探测永远为空、切换不可用。
     const observed =
       remoteCid !== undefined || task.sessionId === ''
         ? []
-        : readObservedModels(sessionFileFor(task.cwd, task.sessionId))
+        : readObservedModels(getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId))
     let probed: string[] = []
     if (provider !== undefined && provider.models.length === 0) {
       const cacheKey = `${remoteCid ?? 'local'}:${provider.id}`
@@ -2446,14 +2669,23 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   // 2026-12-01 所有者反馈补充：清单是人工约定，代理未维护清单时其会话写入的文件也要可见——
   // 结果并带 sessionWrites（jsonl 写类工具 file_path；本机直读 / VM 侧 exec 提取）。
   /** 远程会话写入：VM jsonl 尾段提取写类工具 file_path（readWrittenFiles 同口径；失败=空） */
-  async function readRemoteWrittenFiles(cid: string, cwd: string, sid: string): Promise<string[]> {
+  async function readRemoteWrittenFiles(
+    cid: string,
+    cwd: string,
+    sid: string,
+    agentId?: string
+  ): Promise<string[]> {
     try {
-      const enc = cwd.replace(/[^a-zA-Z0-9]/g, '-')
-      const f = `$HOME/.claude/projects/${enc}/${sid}.jsonl`
+      // 2026-12-01：按 agent 取 VM 侧会话目录；CodeBuddy 目录无前导 '-'，且 arguments 是转义 JSON
+      const enc =
+        agentId === 'codebuddy' ? codebuddyProjectDirName(cwd) : cwd.replace(/[^a-zA-Z0-9]/g, '-')
+      const root = agentId === 'codebuddy' ? '.codebuddy' : '.claude'
+      const unescape = agentId === 'codebuddy' ? `sed 's/\\\\"/"/g' | ` : ''
+      const f = `$HOME/${root}/projects/${enc}/${sid}.jsonl`
       const cmd =
         `f="${f}"; [ -f "$f" ] || exit 0; ` +
         `grep -E '"name": *"(Write|Edit|MultiEdit|NotebookEdit)"' "$f" | ` +
-        `grep -o '"file_path": *"[^"]*"' | sed 's/^"file_path": *"//; s/"$//' | tail -60 | ` +
+        `${unescape}grep -o '"file_path": *"[^"]*"' | sed 's/^"file_path": *"//; s/"$//' | tail -60 | ` +
         `while IFS= read -r p; do [ -e "$p" ] && printf '%s\\n' "$p"; done | ` +
         `awk '!seen[$0]++' | head -30`
       const r = await ctx.connection.exec(cid, cmd)
@@ -2508,7 +2740,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         const written =
           task.sessionId === ''
             ? []
-            : readWrittenFiles(sessionFileFor(task.cwd, task.sessionId))
+            : readWrittenFiles(getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId))
                 .map((p) => (isAbsolute(p) ? p : join(task.cwd, p)))
                 .filter((p) => existsSync(p))
         // 2026-12-01 所有者指令：记录按时间倒序（最新生成在最上）
@@ -2516,7 +2748,9 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         return { files, sessionWrites }
       }
       const sessionWritesRaw =
-        task.sessionId === '' ? [] : await readRemoteWrittenFiles(cid, task.cwd, task.sessionId)
+        task.sessionId === ''
+          ? []
+          : await readRemoteWrittenFiles(cid, task.cwd, task.sessionId, task.agentId)
       const sftp = await ctx.connection.sftp(cid)
       const st = await sftp.statFile!(manifestPath)
       let parsed: Array<{ path: string; label?: string }> = []

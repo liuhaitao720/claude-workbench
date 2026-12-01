@@ -4,8 +4,9 @@ import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { AnswerNoticeToast } from './AnswerBanner'
 import { ReviewHintToast } from './DiffReview'
+import { HandoffToast } from './HandoffToast'
 
-type ToastKind = 'review' | 'answer' | 'notify'
+type ToastKind = 'review' | 'answer' | 'notify' | 'handoff'
 
 /**
  * v2.3.0 统一浮层宿主（确认单 5.5；S8a）：右下角的提示都在这一处纵向堆叠，后到在上。
@@ -27,6 +28,7 @@ export function ToastHost(): ReactElement {
   const reviewHint = useAppStore((s) => s.reviewHint)
   const answerNotice = useAppStore((s) => s.answerNotice)
   const notifyFailedNotice = useAppStore((s) => s.notifyFailedNotice)
+  const handoffSuggest = useAppStore((s) => s.handoffSuggest)
   const dismissNotifyFailed = useAppStore((s) => s.dismissNotifyFailed)
 
   const arrival = useRef({ seq: 0, seen: new WeakMap<object, number>() })
@@ -63,6 +65,9 @@ export function ToastHost(): ReactElement {
         </div>
       )
     })
+  }
+  if (handoffSuggest !== null) {
+    items.push({ kind: 'handoff', arrivedAt: arrivalOf(handoffSuggest), node: <HandoffToast /> })
   }
   // 后到在前（DOM 序 = 视觉自上而下）；key 取提示种类，重排时 React 只挪节点、不重挂——
   // 既有提示的 10s 自动收起计时不会因为又来了一条而重新开始

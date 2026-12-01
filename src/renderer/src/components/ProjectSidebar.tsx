@@ -428,20 +428,39 @@ export function ProjectSidebar() {
                 <span className="run-count">{currentWork.runningCount}</span>
               </div>
               <ul className="recent-list">
-                {currentWork.rows.map(({ task, project }) => (
-                  <li key={task.id} data-current-work-id={task.id}>
-                    <button
-                      type="button"
-                      className="recent-row"
-                      title={`${task.name} · ${project.name} · ${task.cwd}`}
-                      onClick={() => openTaskAutoResume(task.id)}
-                    >
-                      <TaskStatusDot task={task} />
-                      <span className="recent-name">{task.name}</span>
-                      <span className="recent-project">{project.name}</span>
-                    </button>
-                  </li>
-                ))}
+                {currentWork.rows.map(({ task, project }) => {
+                  // 2026-12-01：当前工作记录与任务树同样区分 agent CLI（文案即完整类型，不靠颜色）
+                  const agentId = task.agentId ?? 'claude'
+                  const agentLabel =
+                    agentId === 'codebuddy'
+                      ? t('tree.agentCodebuddy')
+                      : agentId === 'claude'
+                        ? t('tree.agentClaude')
+                        : agentId
+                  return (
+                    <li key={task.id} data-current-work-id={task.id}>
+                      <button
+                        type="button"
+                        className="recent-row"
+                        title={`${task.name} · ${project.name} · ${task.cwd}`}
+                        onClick={() => openTaskAutoResume(task.id)}
+                      >
+                        <TaskStatusDot task={task} />
+                        <span className="recent-name">{task.name}</span>
+                        <span
+                          className="agent-chip"
+                          data-agent={agentId}
+                          data-testid="current-work-agent-badge"
+                          aria-label={t('tree.agentBadgeTitle', { name: agentLabel })}
+                          title={t('tree.agentBadgeTitle', { name: agentLabel })}
+                        >
+                          {agentLabel}
+                        </span>
+                        <span className="recent-project">{project.name}</span>
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             </div>
           )}
@@ -712,6 +731,40 @@ function IconSettings() {
   )
 }
 
+// ── P1 新建任务：agent CLI 选择（claude 缺省；codebuddy 仅本地，远程=禁用） ──
+function AgentPick({
+  value,
+  onChange,
+  remote
+}: {
+  value: 'claude' | 'codebuddy'
+  onChange: (v: 'claude' | 'codebuddy') => void
+  remote: boolean
+}): React.JSX.Element {
+  return (
+    <div className="agent-pick" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 0' }}>
+      <span style={{ fontSize: 11, color: 'var(--text-4)' }}>CLI</span>
+      <button
+        type="button"
+        className={`btn small${value === 'claude' ? ' primary' : ''}`}
+        aria-pressed={value === 'claude'}
+        onClick={() => onChange('claude')}
+      >
+        Claude Code
+      </button>
+      <button
+        type="button"
+        className={`btn small${value === 'codebuddy' ? ' primary' : ''}`}
+        aria-pressed={value === 'codebuddy'}
+        title={remote ? 'CodeBuddy Code（远程平台 Auth 在 VM 侧完成）' : 'CodeBuddy Code（平台 Auth）'}
+        onClick={() => onChange('codebuddy')}
+      >
+        CodeBuddy
+      </button>
+    </div>
+  )
+}
+
 // ── 新建任务对话框（A）：自旧每项目内联 NewTaskForm 迁移，流程不变 ────────
 // git：名称提交 → 三选（worktree/shared/取消——取消=返回名称输入，草稿保留）；
 // 非 git：直接 {isolation:'shared'}。成功即关对话框（createTaskFlow 自动开 tab）。
@@ -737,6 +790,11 @@ function NewTaskDialog({
   const [skipPerms, setSkipPerms] = useState(false)
   /** v1.4 任务级 provider/model（缺省=跟随默认；名称阶段选定，三选阶段沿用） */
   const [providerPick, setProviderPick] = useState<TaskProviderPick>({})
+  /** P1/P3 任务级 agent CLI（缺省取设置中心默认 agent；旧数据零迁移） */
+  const defaultAgentId = useAppStore((s) => s.uiSettings.defaultAgentId)
+  const [agentId, setAgentId] = useState<'claude' | 'codebuddy'>(
+    defaultAgentId === 'codebuddy' ? 'codebuddy' : 'claude'
+  )
 
   // A1：document 级 Escape——旧 overlay onKeyDown 依赖 autoFocus 焦点在弹窗内，
   // 焦点被点移到对话框空白处后失效；统一走 useEscapeClose
@@ -752,6 +810,7 @@ function NewTaskDialog({
       onCreated?.()
       void createTaskFlow(project.id, trimmed, {
         isolation: 'shared',
+        ...(agentId === 'claude' ? {} : { agentId }), // 缺省 claude 不入参（旧调用面逐字节不变）
         ...(skipPerms ? { skipPermissions: true } : {}), // 缺省=关闭（安全默认），false 不入参
         ...(providerPick.providerId !== undefined ? { providerId: providerPick.providerId } : {}),
         ...(providerPick.modelMode === 'auto' ? { modelMode: 'auto' as const } : {}),
@@ -771,6 +830,7 @@ function NewTaskDialog({
       onCreated?.()
       void createTaskFlow(project.id, taskName, {
         isolation,
+        ...(agentId === 'claude' ? {} : { agentId }),
         ...(skipPerms ? { skipPermissions: true } : {}),
         ...(providerPick.providerId !== undefined ? { providerId: providerPick.providerId } : {}),
         ...(providerPick.modelMode === 'auto' ? { modelMode: 'auto' as const } : {}),
@@ -807,6 +867,7 @@ function NewTaskDialog({
                 if (e.key === 'Enter') submit()
               }}
             />
+            <AgentPick value={agentId} onChange={setAgentId} remote={project.connectionId !== undefined && project.connectionId !== ''} />
             <SkipPermsCheck checked={skipPerms} onChange={setSkipPerms} />
             <ProviderPick value={providerPick} onChange={setProviderPick} />
             <div className="dialog-actions">
@@ -821,6 +882,7 @@ function NewTaskDialog({
         ) : (
           <>
             <p className="dialog-hint">{t('newTask.isolationHint')}</p>
+            <AgentPick value={agentId} onChange={setAgentId} remote={project.connectionId !== undefined && project.connectionId !== ''} />
             <SkipPermsCheck checked={skipPerms} onChange={setSkipPerms} />
             <ProviderPick value={providerPick} onChange={setProviderPick} />
             <div className="dialog-actions">

@@ -243,6 +243,28 @@ describe('当前工作区块（2026-12-01 所有者指令：运行中置顶/不�
     expect(screen.queryByTestId('current-work')).toBeNull()
   })
 
+  it('当前工作记录区分 agent CLI：缺省 claude，codebuddy 任务显 codebuddy', async () => {
+    await renderApp(
+      [pa],
+      [
+        makeTask({ id: 'a1', projectId: 'pa', name: 'A', lastActiveAt: iso(-1 * HOUR) }),
+        makeTask({
+          id: 'a2',
+          projectId: 'pa',
+          name: 'B',
+          agentId: 'codebuddy',
+          lastActiveAt: iso(-2 * HOUR)
+        })
+      ]
+    )
+    const a = within(workRow('a1') as HTMLElement).getByTestId('current-work-agent-badge')
+    const b = within(workRow('a2') as HTMLElement).getByTestId('current-work-agent-badge')
+    expect(a.textContent).toBe('claude')
+    expect(b.textContent).toBe('codebuddy')
+    expect(b.getAttribute('data-agent')).toBe('codebuddy')
+    expect(b.getAttribute('aria-label')).toContain('codebuddy')
+  })
+
   it('运行中置顶且等待答复优先；不足 5 条补最近（等待任务排首）', async () => {
     const tasks = [
       makeTask({ id: 's0', projectId: 'pa', name: '静0', lastActiveAt: iso(-1 * HOUR) }),
@@ -410,7 +432,7 @@ describe('设置入口（v1.2.2：Skills / 设置两个 SVG 图标按钮）', ()
   it('展开态：版本号后只剩设置图标按钮（v2.0.1 skills 移除）；点 ⚙ 开设置弹窗', async () => {
     await renderApp([pg], [runner])
     const header = document.querySelector('.sidebar-header') as HTMLElement
-    expect(header.querySelector('.version-text')?.textContent).toContain('v2.3.2')
+    expect(header.querySelector('.version-text')?.textContent).toContain('v2.4.0')
     // 图标组紧跟版本号（DOM 顺序即视觉顺序）；data-icon=svg 图形锚点
     const group = header.querySelector('.sidebar-icon-group') as HTMLElement
     expect(group).not.toBeNull()

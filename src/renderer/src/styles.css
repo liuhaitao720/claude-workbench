@@ -1267,6 +1267,26 @@ button {
   font-size: 13px;
 }
 
+/* 关于页「上下文压缩与交接规则」独立栏位：纯文本，窄弹窗内换行不溢出 */
+.about-rules-title {
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.about-token-rules {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  color: var(--text-2);
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .kv {
   margin: 2px 0;
   color: var(--text-2);
@@ -1885,6 +1905,26 @@ button {
   background: var(--bg-input);
   color: var(--text-1);
   font-size: 13px;
+}
+
+/* 任务行 agent CLI 徽标：文案即完整类型名（不只靠颜色区分），nowrap + 键盘/指针 title 披露 */
+.agent-chip {
+  flex: none;
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--text-2);
+  border: 1px solid var(--accent-bg);
+}
+.agent-chip[data-agent='codebuddy'] {
+  color: var(--ok);
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
 }
 
 /* 任务行 provider 徽标（仅任务指定了 provider 时显示；名字缩略） */
@@ -3585,6 +3625,11 @@ button {
 .term-model-detect-empty{color:var(--text-4);font-size:11px;padding:2px 8px 4px}
 .term-model-detect select{flex:1;min-width:0;background:var(--bg-input);color:var(--text-1);border:1px solid var(--border-3);border-radius:6px;padding:3px 6px;font:12px var(--mono)}
 
+/* CodeBuddy 积分余额行：值用 tabular mono，状态不只靠颜色；不刷新时占宽稳定 */
+.term-credit-row{display:flex;align-items:center;gap:6px;padding:4px 8px 2px}
+.term-credit-value{flex:1;min-width:0;color:var(--text-1);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.term-credit-hint{display:block;padding:0 8px 4px;color:var(--text-4);font-size:10px;line-height:1.4}
+
 /* ── 2026-12-01 所有者指令：跟随目录迁远程文件面板标题栏 ── */
 .files-follow{margin-left:auto;min-width:0;display:inline-flex;align-items:center;gap:6px}
 .files-follow-path{flex:0 1 auto;min-width:0;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-3);font-size:11px}
@@ -3615,3 +3660,28 @@ button {
 
 /* 2026-12-01 owner instruction: copied toast (auto-hide 2s, aria-live polite) */
 .ctx-copied{flex:none;padding:0 6px;border-radius:6px;background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok);font-size:11px;line-height:18px}
+
+/* P3 Agent CLI 设置：8px 节奏 / 语义色 token / 状态不只靠颜色 */
+.agent-picker{border:0;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+.agent-picker legend{padding:0;margin-bottom:8px}
+.agent-card{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--border-2);border-radius:8px;background:var(--bg-input);cursor:pointer}
+.agent-card:hover{border-color:var(--accent)}
+.agent-card.active{border-color:var(--accent);background:var(--bg-hover)}
+.agent-card input{margin:0;accent-color:var(--accent)}
+.agent-card-icon{display:inline-flex;color:var(--text-2)}
+.agent-card-body{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.agent-card-name{font-size:13px;font-weight:600;color:var(--text-1)}
+.agent-card-desc{font-size:11px;color:var(--text-3);line-height:1.5}
+.agent-card-state{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--text-3);white-space:nowrap}
+.agent-card.active .agent-card-state{color:var(--accent)}
+.agent-info{margin-top:16px;padding:12px;border:1px solid var(--border-2);border-radius:8px;background:var(--bg-app)}
+.agent-info .form-subtitle{margin:0 0 8px}
+.agent-info .hint-small{margin:0 0 8px;line-height:1.6}
+.agent-info .btn{margin-top:4px}
+
+/* T1 上下文交接提示（复用 review-hint-toast 的宿主定位；状态不只靠颜色） */
+.handoff-toast{align-items:flex-start;flex-wrap:wrap;border-left:3px solid var(--warn-text)}
+.handoff-icon{display:inline-flex;color:var(--warn-text);padding-top:1px}
+.handoff-body{display:flex;flex-direction:column;gap:4px;min-width:220px;flex:1}
+.handoff-body strong{font-size:12px;font-weight:600;color:var(--text-1)}
+.handoff-detail{font-size:11px;color:var(--text-2);line-height:1.5;overflow-wrap:anywhere}

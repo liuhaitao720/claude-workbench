@@ -5,6 +5,7 @@ import type { Theme } from '../theme'
 import { useEscapeClose } from '../hooks/useEscapeClose'
 import { CliOutputView } from './CliOutputView'
 import { ConnectionsSection, RemoteProxyPanel } from './ConnectionsSettings'
+import { AgentSettings } from './AgentSettings'
 import { SettingsScopeBar, NEW_SCOPE } from './SettingsScopeBar'
 import { SkillsSection } from './SkillsSection'
 import { NotifyEventsAnswer } from './NotifyAdvanced'
@@ -181,6 +182,7 @@ const LOCAL_SECTIONS: ReadonlyArray<{ id: SettingsSectionId; labelKey: MessageKe
   { id: 'general', labelKey: 'settings.sectionGeneral' },
   { id: 'providers', labelKey: 'settings.sectionProviders' },
   { id: 'cli', labelKey: 'settings.sectionCli' },
+  { id: 'agents', labelKey: 'settings.sectionAgents' },
   { id: 'proxy', labelKey: 'settings.sectionProxy' },
   { id: 'notify', labelKey: 'settings.sectionNotify' },
   { id: 'skills', labelKey: 'settings.sectionSkills' },
@@ -189,6 +191,7 @@ const LOCAL_SECTIONS: ReadonlyArray<{ id: SettingsSectionId; labelKey: MessageKe
 const REMOTE_SECTIONS: ReadonlyArray<{ id: SettingsSectionId; labelKey: MessageKey }> = [
   { id: 'connections', labelKey: 'settings.sectionConn' },
   { id: 'cli', labelKey: 'settings.sectionCli' },
+  { id: 'agents', labelKey: 'settings.sectionAgents' },
   { id: 'server', labelKey: 'settings.sectionServer' },
   { id: 'proxy', labelKey: 'settings.sectionProxy' },
   { id: 'providers', labelKey: 'settings.sectionProviders' },
@@ -252,6 +255,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [notifyTest, setNotifyTest] = useState<{ ok: boolean; error?: string } | null>(null)
   // v1.7.0 作用域化：顶部作用域条（本机 | 各连接 | ＋新建）；远程作用域的配置
   // 读写全部显式经 cid（IPC 已参数化——弃 activeConnectionId 隐式路由）
+  const defaultAgentId = useAppStore((s) => s.uiSettings.defaultAgentId)
   const scope = useAppStore((s) => s.settingsScope)
   const scopeCid = scope !== 'local' && scope !== NEW_SCOPE ? scope : undefined
   const isLocalScope = scope === 'local'
@@ -544,6 +548,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       : cliInfo !== null || cliError !== ''
         ? t('settings.cliStateNotInstalled')
         : t('common.detecting'),
+    agents: defaultAgentId === 'codebuddy' ? 'CodeBuddy' : 'Claude Code',
     about:
       appUpd === null
         ? t('settings.updateStateUnchecked')
@@ -1719,6 +1724,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 LockedGate 锁住，这里照常可操作 */}
             {activeSection === 'notify' && <DesktopNotifySettings isLocalScope={isLocalScope} />}
 
+            {/* P3 Agent CLI：默认 agent / 平台 Auth 登录说明 / 原生模型面板入口 */}
+            {activeSection === 'agents' && (
+              <AgentSettings isLocalScope={isLocalScope} connectionId={scopeCid} />
+            )}
+
             {/* v1.7.0 代理分类：本机=本地代理状态卡+自启（自 providers 迁出）；远程=VM 内置代理 */}
             {activeSection === 'proxy' && (sectionLocked ? <LockedGate /> : (isLocalScope ? (
               <div className="dialog-section">
@@ -1957,6 +1967,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   {t('about.licenseTail')}
                 </div>
                 <div className="kv">{t('about.author')}</div>
+
+                {/* 上下文压缩/交接规则：简单文本独立栏位，与「最近更新」（CHANGELOG）同源口径 */}
+                <p className="section-title about-rules-title">{t('about.tokenRulesTitle')}</p>
+                <pre className="about-token-rules">{t('about.tokenRules')}</pre>
 
                 <p className="section-title about-update-title">{t('settings.appUpdateTitle')}</p>
                 {/* v1.2.1 自动升级开关（缺省开）：无需点按钮——下载就绪且无运行任务即自动重启升级 */}

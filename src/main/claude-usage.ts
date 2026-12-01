@@ -6,6 +6,7 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import type { AgentUsageSnapshot } from '../shared/types'
 
 /** claude 会话目录编码：非字母数字一律 '-'（与 ~/.claude/projects 实际命名一致） */
 export function sessionFileFor(cwd: string, sessionId: string): string {
@@ -22,7 +23,38 @@ export interface ClaudeUsageSnapshot {
 
 const TAIL_BYTES = 512 * 1024
 
-export function readUsageSnapshot(file: string): ClaudeUsageSnapshot {
+/**
+ * 单行 jsonl → 用量快照（纯函数；与 readUsageSnapshot 旧逐行逻辑等价）。
+ * 抽出供 AgentAdapter.parseUsageLine 委托——claude 适配器不复制解析口径。
+ */
+export function parseClaudeUsageLine(line: string): AgentUsageSnapshot | null {
+  if (line === '' || !line.includes('"usage"')) return null
+  try {
+    const o = JSON.parse(line) as {
+      message?: {
+        model?: string
+        usage?: {
+          input_tokens?: number
+          cache_creation_input_tokens?: number
+          cache_read_input_tokens?: number
+        }
+      }
+    }
+    const u = o.message?.usage
+    if (u === undefined) return null
+    const tokens =
+      (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0)
+    return { tokens, model: o.message?.model ?? null }
+  } catch {
+    // 半行/坏行跳过继续逆扫
+    return null
+  }
+}
+
+export function readUsageSnapshot(
+  file: string,
+  parseLine: (line: string) => AgentUsageSnapshot | null = parseClaudeUsageLine
+): AgentUsageSnapshot {
   if (!existsSync(file)) return { tokens: null, model: null }
   const size = statSync(file).size
   if (size <= 0) return { tokens: null, model: null }
@@ -36,28 +68,8 @@ export function readUsageSnapshot(file: string): ClaudeUsageSnapshot {
   }
   const lines = buf.toString('utf8').split('\n')
   for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i] ?? ''
-    if (line === '' || !line.includes('"usage"')) continue
-    try {
-      const o = JSON.parse(line) as {
-        message?: {
-          model?: string
-          usage?: {
-            input_tokens?: number
-            cache_creation_input_tokens?: number
-            cache_read_input_tokens?: number
-          }
-        }
-      }
-      const u = o.message?.usage
-      if (u === undefined) continue
-      const tokens =
-        (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0)
-      return { tokens, model: o.message?.model ?? null }
-    } catch {
-      // 半行/坏行跳过继续逆扫
-      continue
-    }
+    const snap = parseLine(lines[i] ?? '')
+    if (snap !== null) return snap
   }
   return { tokens: null, model: null }
 }
@@ -85,10 +97,15 @@ export function readObservedModels(file: string): string[] {
   const lines = buf.toString('utf8').split('\n')
   for (let i = lines.length - 1; i >= 0 && out.length < 20; i--) {
     const line = lines[i] ?? ''
-    if (line === '' || !line.includes('"model"')) continue
+    if (line === '' || (!line.includes('"model"') && !line.includes('"requestModelId"'))) continue
     try {
-      const o = JSON.parse(line) as { message?: { model?: string } }
-      const m = o.message?.model
+      const o = JSON.parse(line) as {
+        message?: { model?: string }
+        providerData?: { model?: string; requestModelId?: string }
+      }
+      // CodeBuddy 实测：模型在 providerData.model / requestModelId，message.model 无此字段；
+      // claude 仍走 message.model（无 providerData），逐字节不变。
+      const m = o.message?.model ?? o.providerData?.model ?? o.providerData?.requestModelId
       if (typeof m === 'string' && m !== '' && !out.includes(m)) out.push(m)
     } catch {
       continue
@@ -102,7 +119,8 @@ const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 
 /**
  * 2026-12-01 所有者反馈：本次会话写入的文件路径（最新在前、去重、≤30）。
- * 数据源=jsonl 内 assistant 消息 content 中的 tool_use（name ∈ 写类工具）的 input.file_path。
+ * 数据源=jsonl 内 assistant 消息 content 中的 tool_use（name ∈ 写类工具）的 input.file_path；
+ * CodeBuddy 实测为顶层 type=function_call + name + arguments(JSON 字符串) 的 file_path。
  * 清单（.cwb/deliverables.json）是人工约定；代理只输出文件而未维护清单时以本函数兜底展示。
  * 同样尾读 512KB + 逆扫——运行中任务最近写入必然在尾部；半行/坏行跳过。
  */
@@ -122,9 +140,13 @@ export function readWrittenFiles(file: string): string[] {
   const lines = buf.toString('utf8').split('\n')
   for (let i = lines.length - 1; i >= 0 && out.length < 30; i--) {
     const line = lines[i] ?? ''
-    if (line === '' || !line.includes('"file_path"') || !line.includes('"tool_use"')) continue
+    // CodeBuddy 的 arguments 是转义 JSON（文本里是 \"file_path\"），故只匹配字段名本身
+    if (line === '' || !line.includes('file_path')) continue
     try {
       const o = JSON.parse(line) as {
+        type?: string
+        name?: string
+        arguments?: string
         message?: { content?: Array<{ type?: string; name?: string; input?: { file_path?: unknown } }> }
       }
       for (const c of o.message?.content ?? []) {
@@ -132,6 +154,62 @@ export function readWrittenFiles(file: string): string[] {
         const p = c.input?.file_path
         if (typeof p === 'string' && p !== '' && !out.includes(p)) out.push(p)
       }
+      // CodeBuddy：{"type":"function_call","name":"Edit","arguments":"{\"file_path\": ...}"}
+      if (
+        o.type === 'function_call' &&
+        typeof o.name === 'string' &&
+        WRITE_TOOLS.has(o.name) &&
+        typeof o.arguments === 'string'
+      ) {
+        const a = JSON.parse(o.arguments) as { file_path?: unknown }
+        const p = a.file_path
+        if (typeof p === 'string' && p !== '' && !out.includes(p)) out.push(p)
+      }
+    } catch {
+      continue
+    }
+  }
+  return out
+}
+
+/**
+ * T1 交接材料：尾读会话 jsonl，取最近 N 条用户消息纯文本（最新在前）。
+ * 用于 handoff.md 的「近期诉求」段——让续接任务无需扫描整个 jsonl 也能接上上下文。
+ */
+export function readRecentUserTexts(file: string, max = 12): string[] {
+  if (!existsSync(file)) return []
+  const size = statSync(file).size
+  if (size <= 0) return []
+  const len = Math.min(size, TAIL_BYTES)
+  const buf = Buffer.alloc(len)
+  const fd = openSync(file, 'r')
+  try {
+    readSync(fd, buf, 0, len, size - len)
+  } finally {
+    closeSync(fd)
+  }
+  const out: string[] = []
+  const lines = buf.toString('utf8').split('\n')
+  for (let i = lines.length - 1; i >= 0 && out.length < max; i--) {
+    const line = lines[i] ?? ''
+    if (line === '' || !line.includes('"user"')) continue
+    try {
+      const o = JSON.parse(line) as {
+        type?: string
+        message?: { content?: unknown }
+      }
+      if (o.type !== 'user') continue
+      const c = o.message?.content
+      const text =
+        typeof c === 'string'
+          ? c
+          : Array.isArray(c)
+            ? c
+                .map((x) => (typeof x === 'object' && x !== null && 'text' in x ? String((x as { text: unknown }).text) : ''))
+                .filter((s) => s !== '')
+                .join(' ')
+            : ''
+      if (text !== '' && !out.includes(text)) out.push(text.slice(0, 2000))
     } catch {
       continue
     }

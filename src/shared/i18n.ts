@@ -75,6 +75,9 @@ export const zh = {
   // ── v1.4 任务级模型服务（菜单项 + 编辑弹窗 + 徽标） ─────────────────
   'tree.setProvider': '模型服务…',
   'tree.providerBadgeTitle': 'provider：{name}{model}',
+  'tree.agentBadgeTitle': 'Agent CLI：{name}',
+  'tree.agentClaude': 'claude',
+  'tree.agentCodebuddy': 'codebuddy',
   'tree.providerDialogTitle': '任务模型服务',
   'tree.providerDialogHint': '下次 spawn（恢复/重启）生效；「跟随默认」= 用设置中心当前的默认 provider。',
   'tree.providerSaved': '已保存',
@@ -137,6 +140,7 @@ export const zh = {
   'settings.sectionProviders': '模型服务',
   'settings.sectionGeneral': '通用',
   'settings.sectionCli': 'claude CLI',
+  'settings.sectionAgents': 'Agent CLI',
   'settings.sectionStartup': '启动',
   // ── v2.0 远程文件管理 ──────────────────────────────────────────────────
   'files.title': '远程文件',
@@ -318,6 +322,12 @@ export const zh = {
   'review.close': '关闭审查',
   'review.closeHint': '关闭审查（Esc）',
   'review.hintBody': '「{project}」任务结束：{files} 个文件改动（+{add} −{del}）',
+  'handoff.title': '上下文仍然偏高',
+  'handoff.body': '压缩后仍为常规请求的 {ratio} 倍（{tokens} / 基线 {baseline}）。建议切换到新任务并交接。',
+  'handoff.reasonFrequent': '压缩过于频繁，建议切换到新任务并交接。',
+  'handoff.create': '切换并交接',
+  'handoff.snooze': '稍后',
+  'handoff.compact': '仅压缩',
   'review.railToggle': 'Git',
   'ssh.railToggle': 'SSH 终端',
   'ssh.backToProjects': '返回项目',
@@ -336,6 +346,7 @@ export const zh = {
   'term.openSsh': '打开 SSH 终端',
   'term.modelButton': '模型',
   'term.modelSwitch': '切换',
+  'term.modelRatePanel': '费率',
   'term.modelCurrentBtn': '当前模型',
   'term.copied': '已复制',
   'term.filesButton': '文件',
@@ -355,6 +366,11 @@ export const zh = {
   'term.modelRestart': '以重启会话切换（--resume）',
   'term.modelDetected': '探测到的模型（provider 预设/探测 ∪ 历史用过）',
   'term.modelNone': '无探测结果：设置中心 provider「探测」可拉模型清单',
+  'term.modelNativePanel': '原生模型面板',
+  'term.creditBalance': '积分余额',
+  'term.creditOpen': '官网查看',
+  'term.creditOpenTip': '打开 CodeBuddy 官网个人主页 - 套餐与用量查看余额',
+  'term.creditHint': 'CLI 无余额命令、无公开 API；余额以官网用量页为准，App 不读取账号令牌',
   'term.model.opus': 'Opus',
   'term.model.sonnet': 'Sonnet',
   'term.model.haiku': 'Haiku',
@@ -582,6 +598,19 @@ export const zh = {
 
   // ── 设置：claude CLI ────────────────────────────────────
   'settings.cliVersion': '版本 {version}',
+  'settings.agentDefaultTitle': '默认 Agent',
+  'settings.agentsIntro': '选择新建任务默认使用的命令行 Agent；已有任务不受影响。',
+  'settings.agentClaudeDesc': '兼容现有模型服务、四档映射与 hooks 通知。',
+  'settings.agentCodebuddyDesc': '平台 Auth 登录；模型面板自带费率倍率，不自行计费。',
+  'settings.agentSetDefault': '设为默认',
+  'settings.agentIsDefault': '当前默认',
+  'settings.agentLoginTitle': '登录状态',
+  'settings.agentLoginPlatform': '平台 Auth — 在 CLI 内完成登录，工作台不保存令牌。',
+  'settings.agentLoginLocal': '本机任务首次启动 codebuddy 时按终端提示登录。',
+  'settings.agentLoginRemote': '远程 VM 需先打开终端运行 codebuddy 完成平台登录。',
+  'settings.agentOpenTerminal': '打开远程终端',
+  'settings.agentModelTitle': '模型与费率',
+  'settings.agentModelHint': '在任务终端输入 /model 打开原生面板，查看模型与费率倍率；费率以 CodeBuddy 显示为准。',
   'settings.cliPath': '路径 {path}',
   'settings.cliNotInstalled': '未安装 claude CLI',
   'settings.installMethodsAria': '安装方式',
@@ -698,6 +727,13 @@ export const zh = {
   'about.license': '许可证',
   'about.licenseTail': '（源码随仓库分发，见 LICENSE 文件）',
   'about.author': '作者 Liu Haitao',
+  'about.tokenRulesTitle': '上下文压缩与交接规则（内置默认）',
+  'about.tokenRules':
+    '自动压缩：上下文占用 ≥75% 窗口（窗口固定 200k，约 15 万 token），且距上次压缩 ≥5 分钟 → 注入 /compact（保留任务目标、已完成/未完成、关键决策、改动文件、下一步）。\n' +
+    '滚动基线：最近 10 个非压缩请求的输入 token 平均值，按任务持久保存；token 较上次骤降 ≥40% 视为压缩完成，该样本不计入基线。\n' +
+    '交接提示：压缩后 token > 基线×2 且 > 窗口 40%，连续 2 次采样 → 提示交接；提示后节流 10 分钟，点「稍后」静默 30 分钟。\n' +
+    '频繁压缩：手动点「仅压缩」距上次压缩不足 2.5 分钟 → 直接建议交接。\n' +
+    '说明：以上为内置阈值，设置中心暂无开关。',
 
   // ── CLI 输出区 ──────────────────────────────────────────
   'cliOutput.aria': '命令输出',
@@ -1066,6 +1102,9 @@ export const en: Record<MessageKey, string> = {
   'tree.rename': 'Rename',
   'tree.setProvider': 'Model provider…',
   'tree.providerBadgeTitle': 'Provider: {name}{model}',
+  'tree.agentBadgeTitle': 'Agent CLI: {name}',
+  'tree.agentClaude': 'claude',
+  'tree.agentCodebuddy': 'codebuddy',
   'tree.providerDialogTitle': 'Task model provider',
   'tree.providerDialogHint':
     'Applies on next spawn (resume/restart); "Use default" = the default provider configured in Settings.',
@@ -1126,6 +1165,7 @@ export const en: Record<MessageKey, string> = {
   'settings.sectionProviders': 'Model Providers',
   'settings.sectionGeneral': 'General',
   'settings.sectionCli': 'claude CLI',
+  'settings.sectionAgents': 'Agent CLI',
   'settings.sectionStartup': 'Startup',
   // ── v2.0 Remote files ─────────────────────────────────────────────────
   'files.title': 'Remote files',
@@ -1306,6 +1346,12 @@ export const en: Record<MessageKey, string> = {
   'review.close': 'Close review',
   'review.closeHint': 'Close review (Esc)',
   'review.hintBody': '"{project}" task finished: {files} files changed (+{add} −{del})',
+  'handoff.title': 'Context still high',
+  'handoff.body': 'After compaction it is still {ratio}× the usual request ({tokens} / baseline {baseline}). Switch to a new task and hand off.',
+  'handoff.reasonFrequent': 'Compaction is happening too often. Switch to a new task and hand off.',
+  'handoff.create': 'Switch and hand off',
+  'handoff.snooze': 'Later',
+  'handoff.compact': 'Compact only',
   'review.railToggle': 'Git',
   'ssh.railToggle': 'SSH shell',
   'ssh.backToProjects': 'Back to projects',
@@ -1324,6 +1370,7 @@ export const en: Record<MessageKey, string> = {
   'term.openSsh': 'Open SSH Terminal',
   'term.modelButton': 'Model',
   'term.modelSwitch': 'Switch',
+  'term.modelRatePanel': 'Rates',
   'term.modelCurrentBtn': 'Current model',
   'term.copied': 'Copied',
   'term.filesButton': 'Files',
@@ -1343,6 +1390,11 @@ export const en: Record<MessageKey, string> = {
   'term.modelRestart': 'Restart session to switch (--resume)',
   'term.modelDetected': 'Detected models (provider ∪ recently used)',
   'term.modelNone': 'No detected models — probe via provider settings',
+  'term.modelNativePanel': 'Native model panel',
+  'term.creditBalance': 'Credit balance',
+  'term.creditOpen': 'Open site',
+  'term.creditOpenTip': 'Open the CodeBuddy profile → Plan & Usage page to check your balance',
+  'term.creditHint': 'No CLI command or public API for balance; the website is authoritative. The app never reads account tokens',
   'term.model.opus': 'Opus',
   'term.model.sonnet': 'Sonnet',
   'term.model.haiku': 'Haiku',
@@ -1567,6 +1619,19 @@ export const en: Record<MessageKey, string> = {
   'settings.notifyStateOff': 'Disabled',
 
   'settings.cliVersion': 'Version {version}',
+  'settings.agentDefaultTitle': 'Default agent',
+  'settings.agentsIntro': 'Choose the default CLI agent for new tasks; existing tasks are unchanged.',
+  'settings.agentClaudeDesc': 'Works with existing model providers, slot mappings and hooks.',
+  'settings.agentCodebuddyDesc': 'Platform Auth sign-in; native model panel shows rate multipliers.',
+  'settings.agentSetDefault': 'Set as default',
+  'settings.agentIsDefault': 'Current default',
+  'settings.agentLoginTitle': 'Sign-in',
+  'settings.agentLoginPlatform': 'Platform Auth — sign in inside the CLI; the workbench stores no token.',
+  'settings.agentLoginLocal': 'On first launch of a local task, follow the codebuddy terminal prompt to sign in.',
+  'settings.agentLoginRemote': 'Open a terminal on the VM and run codebuddy to finish platform sign-in.',
+  'settings.agentOpenTerminal': 'Open remote terminal',
+  'settings.agentModelTitle': 'Models and rates',
+  'settings.agentModelHint': 'Type /model in a task terminal to open the native panel with model and rate multipliers; rates follow CodeBuddy.',
   'settings.cliPath': 'Path {path}',
   'settings.cliNotInstalled': 'claude CLI is not installed',
   'settings.installMethodsAria': 'Install method',
@@ -1686,6 +1751,13 @@ export const en: Record<MessageKey, string> = {
   'about.license': 'License',
   'about.licenseTail': ' (source ships with the repository, see LICENSE)',
   'about.author': 'Author: Liu Haitao',
+  'about.tokenRulesTitle': 'Context compaction & handoff rules (built-in defaults)',
+  'about.tokenRules':
+    'Auto-compact: context usage ≥75% of the window (window fixed at 200k, ~150k tokens) and ≥5 min since the last compaction → inject /compact (keep task goal, done/pending, decisions, changed files, next steps).\n' +
+    'Rolling baseline: average input tokens of the last 10 non-compaction requests, persisted per task; a token drop ≥40% counts as compaction complete and that sample is excluded from the baseline.\n' +
+    'Handoff hint: after compaction, tokens >2× baseline and >40% of the window for 2 consecutive samples → suggest handoff; throttled 10 min, "Later" snoozes 30 min.\n' +
+    'Frequent compaction: clicking "Compact now" less than 2.5 min after the last compaction → suggest handoff immediately.\n' +
+    'Note: thresholds are built-in; no settings toggle yet.',
 
   'cliOutput.aria': 'Command output',
   'cliOutput.waiting': '(waiting for output…)',

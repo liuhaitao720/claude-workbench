@@ -658,6 +658,15 @@ const TaskRow = memo(function TaskRow({
   onMenuKeyChange: (key: string | null) => void
 }) {
   const t = useI18n()
+  /** agent 徽标文案：缺省 claude，未知 agent 原样显示 id（不谎报类型） */
+  const agentId = task.agentId ?? 'claude'
+  const agentLabel =
+    agentId === 'codebuddy'
+      ? t('tree.agentCodebuddy')
+      : agentId === 'claude'
+        ? t('tree.agentClaude')
+        : agentId
+  const agentBadgeTitle = t('tree.agentBadgeTitle', { name: agentLabel })
   /** 行主区的单击用它（既有路径）；右键的「打开 / 切换」在点击时读 store，不走这条订阅 */
   const openTaskAutoResume = useAppStore((s) => s.openTaskAutoResume)
   const stopTaskFlow = useAppStore((s) => s.stopTaskFlow)
@@ -843,6 +852,17 @@ const TaskRow = memo(function TaskRow({
             title={task.cwd}
           >
             <span className="task-name">{task.name}</span>
+            {/* 2026-12-01：任务行区分 agent CLI。徽标=类型（非状态），文案即完整值；
+                aria-label 暴露完整名、title 补充，视觉不只靠颜色（ui-ux-pro-max §5/§9）。 */}
+            <span
+              className="agent-chip"
+              data-agent={agentId}
+              data-testid="task-agent-badge"
+              aria-label={agentBadgeTitle}
+              title={agentBadgeTitle}
+            >
+              {agentLabel}
+            </span>
             <ElapsedChip status={task.status} since={task.lastActiveAt} />
             {task.skipPermissions === true && (
               <span

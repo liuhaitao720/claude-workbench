@@ -127,10 +127,16 @@ const HANDLE = {
   TermLocalList: 'cwb:term-local:list',
   /** 第 2 步 W4：本机任务上下文占用（尾读会话 jsonl usage；确认单 4.2） */
   TaskUsageGet: 'cwb:task-usage:get',
+  /** P2：远程任务上下文占用（VM 侧会话 jsonl 尾读，按 agent 解析） */
+  RemoteTaskUsageGet: 'cwb:remote-task-usage:get',
   /** 第 2 步 W4+：模型下拉探测（provider 预设/探测 ∪ 会话观测 + 档位映射；2026-12-01 指令） */
   ModelsDetectGet: 'cwb:models-detect:get',
   /** 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json） */
-  DeliverablesGet: 'cwb:deliverables:get'
+  DeliverablesGet: 'cwb:deliverables:get',
+  /** T1：上下文交接动作 */
+  HandoffCreate: 'cwb:handoff:create',
+  HandoffSnooze: 'cwb:handoff:snooze',
+  HandoffCompactNow: 'cwb:handoff:compact-now'
 } as const
 
 const SEND = {
@@ -166,6 +172,8 @@ const EVENT = {
   NotifyTrailEvent: 'cwb:event:notify-trail',
   /** v2.0.2 任务结束审查提示（markStatus 后台 git status 有改动时推送一次；renderer toast [审查]） */
   ReviewHint: 'cwb:event:review-hint',
+  /** T1：上下文压缩后仍偏高——建议切换并交接 */
+  HandoffSuggest: 'cwb:event:handoff-suggest',
   /** v2.1.0 SSH 纯终端输出流（ssh2 shell 通道 → xterm） */
   SshData: 'cwb:event:ssh-data',
   /** v2.1.0 SSH 纯终端会话结束（远端退出/断连/本地关闭） */

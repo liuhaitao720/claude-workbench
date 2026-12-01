@@ -3,7 +3,13 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MODEL_WINDOW_TOKENS, readUsageSnapshot, readWrittenFiles, sessionFileFor } from './claude-usage'
+import {
+  MODEL_WINDOW_TOKENS,
+  readObservedModels,
+  readUsageSnapshot,
+  readWrittenFiles,
+  sessionFileFor
+} from './claude-usage'
 
 describe('第 2 步 W4 上下文占用读取（确认单 4.2）', () => {
   it('sessionFileFor 编码：非字母数字一律 -（与 ~/.claude/projects 实际命名一致）', () => {
@@ -34,8 +40,32 @@ describe('第 2 步 W4 上下文占用读取（确认单 4.2）', () => {
     expect(readUsageSnapshot(f)).toEqual({ tokens: null, model: null })
   })
 
+  it('解析器可注入（P0 AgentAdapter 缝）：自定义解析替代默认口径', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cwb-usage-'))
+    const f = join(dir, 's.jsonl')
+    writeFileSync(f, JSON.stringify({ message: { model: 'x', usage: { input_tokens: 5 } } }) + '\n')
+    expect(readUsageSnapshot(f, () => ({ tokens: 42, model: 'custom' }))).toEqual({
+      tokens: 42,
+      model: 'custom'
+    })
+  })
+
   it('窗口常量 200k（4.4 内置表回退值）', () => {
     expect(MODEL_WINDOW_TOKENS).toBe(200_000)
+  })
+
+  it('观测模型：claude 走 message.model；CodeBuddy 走 providerData.model/requestModelId', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cwb-models-'))
+    const f = join(dir, 's.jsonl')
+    writeFileSync(
+      f,
+      [
+        JSON.stringify({ message: { model: 'claude-sonnet' } }),
+        JSON.stringify({ type: 'function_call', providerData: { model: 'hy4flash' } }),
+        JSON.stringify({ type: 'message', providerData: { requestModelId: 'glm-5.3' } })
+      ].join('\n') + '\n'
+    )
+    expect(readObservedModels(f)).toEqual(['glm-5.3', 'hy4flash', 'claude-sonnet'])
   })
 })
 
@@ -52,6 +82,18 @@ describe('会话写入追踪（readWrittenFiles）', () => {
       type: 'assistant',
       message: { content: [{ type: 'tool_use', name, input: { file_path: filePath } }] }
     })
+
+  it('CodeBuddy：顶层 function_call.arguments.file_path（含转义 JSON）纳入会话写入', () => {
+    const codebuddyLine = (name: string, filePath: string): string =>
+      JSON.stringify({ type: 'function_call', name, arguments: JSON.stringify({ file_path: filePath }) })
+    const f = mk([
+      codebuddyLine('Write', '/p/cb.html'),
+      codebuddyLine('Bash', '/p/skip.txt'),
+      codebuddyLine('Edit', '/p/cb.html'),
+      toolLine('Edit', '/p/claude.ts')
+    ])
+    expect(readWrittenFiles(f)).toEqual(['/p/claude.ts', '/p/cb.html'])
+  })
 
   it('Write/Edit/MultiEdit/NotebookEdit 收集；Read 等非写类排除；最新在前、去重', () => {
     const f = mk([

@@ -27,8 +27,12 @@ export interface ProjectRecord {
 
 /** 任务记录【S2 task-store 写 / S3 任务列表读】 */
 export interface TaskRecord {
-  /** uuid；同一值同时作为 claude --session-id（spawn 契约，id===sessionId） */
+  /** uuid；同一值同时作为 agent CLI --session-id（spawn 契约，id===sessionId） */
   id: string
+  /** agent CLI 标识（P1）；缺省=claude——旧任务零迁移 */
+  agentId?: AgentId
+  /** T1：续接任务指向被交接的原任务 id */
+  handoffFrom?: string
   projectId: string
   /** 显示名——renameTask 仅改元数据；会话内 claude 显示名下次 spawn（含 resume -n）生效 */
   name: string
@@ -351,6 +355,93 @@ export interface TaskUsageSnapshot {
   model: string | null
 }
 
+/* ── Agent CLI 抽象层（P0；设计_设计_CodeBuddyCLI与Token治理方案.md §3）─────────
+ * 这一层只承载结构与跨 agent 语义，不含 fs/node 依赖；claude 适配器的返回值
+ * 与改造前逐字节一致，现有 TaskUsageSnapshot / renderer DTO 不动。
+ */
+export type AgentId = string
+
+/** 用量解析 DTO：tokens/model 与 TaskUsageSnapshot 同源；扩展字段供 TokenGovernor（T1）使用 */
+export interface AgentUsageSnapshot {
+  tokens: number | null
+  model: string | null
+  /** 模型上下文窗口；未知 null */
+  window?: number | null
+  /** 本轮输入 token（不含缓存） */
+  requestTokens?: number | null
+  outputTokens?: number | null
+  cacheReadTokens?: number | null
+  cacheWriteTokens?: number | null
+  /** 样本序号（单调增，供滚动基线用） */
+  sampleSeq?: number
+  /** 最近一次压缩时刻（epoch ms） */
+  compactedAt?: number | null
+}
+
+/** spawn 参数装配上下文（新会话/恢复会话共用） */
+export interface AgentSpawnArgsCtx {
+  sessionId: string
+  name: string
+  /** true=恢复会话（buildResumeArgs），false/undefined=新会话（buildNewSessionArgs） */
+  resume?: boolean
+  skipPermissions?: boolean
+  settingsPath?: string
+  /** 会话固定模型（codebuddy 用 --model；claude 走 providerEnv 注入，P0 忽略此字段） */
+  model?: string
+}
+
+/** 模型目录项（列表/倍率展示；倍率文本由 CLI 面板给出，不自行换算） */
+export interface AgentModelInfo {
+  id: string
+  name?: string
+  window?: number
+  rateLabel?: string
+  source?: 'builtin' | 'custom' | 'observed' | 'config'
+}
+
+/** 登录态：unknown=不可判定，不误判为未登录 */
+export type AgentLoginState = 'logged-in' | 'need-login' | 'quota-exhausted' | 'unknown'
+
+/**
+ * Agent CLI 适配器：每个 agent 一个实现，注册表按 id 取用。
+ * 进程/env/会话/用量/模型切换/hooks/登录/自检/白名单全部走此接口——
+ * 新增第三个 agent 只需新增适配器 + 注册，不改业务流程。
+ */
+export interface AgentAdapter {
+  id: AgentId
+  displayName: string
+  /** 解析可执行命令（失败回退裸名，与实际 spawn 行为一致） */
+  resolveBin(): Promise<string>
+  /** 装配 spawn 参数（新会话/恢复会话） */
+  buildArgs(ctx: AgentSpawnArgsCtx): string[]
+  /** 装配子进程环境（providerEnv 注入/清洗） */
+  buildEnv(providerEnv?: Record<string, string>): Record<string, string>
+  /** provider 注入前须剥离的继承变量 */
+  envDenylist(): readonly string[]
+  /** 会话 id 参数名（codebuddy=--session-id） */
+  sessionIdFlag(): string
+  /** 远程 VM 上的可执行名（裸名交 VM PATH 解析，与 claude 同构） */
+  remoteBin(): string
+  /** 会话 jsonl 路径 */
+  sessionFile(cwd: string, sessionId: string): string
+  /** 单行 jsonl → 用量快照；无有效 usage 返回 null */
+  parseUsageLine(line: string): AgentUsageSnapshot | null
+  /** 模型切换注入指令（含结尾 \r） */
+  modelSwitchCommand(model: string): string
+  /** CLI 是否自带自动压缩（T1 压缩治理据此避免双重触发） */
+  autoCompact(): boolean
+  /** 带指令的压缩注入指令（含结尾 \r） */
+  compactCommand(instruction: string): string
+  /** 远程自检项 id */
+  selfCheckId(): string
+  /** CLI 受控命令白名单校验（首 token） */
+  validateCliCommand(tokens: readonly string[]): boolean
+  /** 以下能力在 P1/P2 接入，P0 可缺省 */
+  detectLogin?(): Promise<AgentLoginState>
+  buildHooksConfig?(bridgeUrl: string): unknown
+  listModels?(): Promise<AgentModelInfo[]>
+}
+
 /** 第 2 步 W4+（2026-12-01 所有者指令：下拉列探测到的全部模型） */
 export interface ModelsDetectResult {
   /** provider 预设/探测 ∪ 会话历史观测（去重保序：provider 在前） */
@@ -384,6 +475,18 @@ export interface DeliverablesResult {
    * 其输出的文件也能在此找到（本机 fs / 远程 VM jsonl）。
    */
   sessionWrites?: string[]
+}
+
+/** T1 上下文交接建议（main→renderer；TokenGovernor 判定压缩后仍高时推送） */
+export interface HandoffSuggestEvent {
+  taskId: string
+  /** 压缩后 token 数 */
+  tokens: number
+  /** 常规请求平均 token 基线 */
+  baseline: number
+  /** 压缩后 / 基线倍率 */
+  ratio: number
+  reason: 'still-high' | 'frequent-compaction'
 }
 
 /** 任务结束审查提示事件（main→renderer；每项目 10 分钟节流一次） */
@@ -646,6 +749,8 @@ export interface AppSettings {
   sidebarWidth?: number
   /** 整栏折叠态持久化（3.10=A：推翻 A17「折叠态刷新重置」） */
   sidebarCollapsedPersist?: boolean
+  /** P3：新建任务默认 agent CLI（缺省 claude；旧数据零迁移） */
+  defaultAgentId?: AgentId
   /** 服务器节点折叠态（3.8=A：连接档案 id → 折叠/展开） */
   serverNodesCollapsed?: Record<string, boolean>
   /**
@@ -705,6 +810,8 @@ export type Unsubscribe = () => void
 export interface CreateTaskOptions {
   /** 'worktree' 仅对 git 项目合法（非 git 项目的 worktree 请求 main 侧报错）；'shared' 共享项目根 */
   isolation: 'worktree' | 'shared'
+  /** agent CLI（P1）：缺省 claude；codebuddy 目前仅本地项目可用 */
+  agentId?: AgentId
   /** 传 true 时 spawn 附加 --dangerously-skip-permissions（缺省=关闭，安全默认） */
   skipPermissions?: boolean
   /** v1.4 任务指定 provider（ProviderConfig.id；缺省=默认 provider） */
@@ -1257,6 +1364,14 @@ export interface CWBApi {
   diffFile(projectId: string, cwd: string, path: string, status: DiffFileEntry['status']): Promise<DiffFileDetail>
   /** 任务结束审查提示（每项目 10 分钟节流；files=0 不推） */
   onReviewHint(cb: (e: ReviewHintEvent) => void): Unsubscribe
+  /** T1：上下文交接建议（TokenGovernor）；初始化监听在 store.initListeners */
+  onHandoffSuggest(cb: (e: HandoffSuggestEvent) => void): Unsubscribe
+  /** 创建续接任务（生成交接文档 + 继承配置 + 注入首条消息），返回新任务 */
+  handoffCreate(taskId: string): Promise<TaskRecord>
+  /** 稍后：静默 30 分钟 */
+  handoffSnooze(taskId: string): Promise<void>
+  /** 仅压缩：手动注入 /compact */
+  handoffCompactNow(taskId: string): Promise<void>
   // ── v2.1.0 SSH 纯终端（不启 claude CLI）─────────────────────────
   /** 打开裸 shell（同连接重开=先关旧会话）；输出经 onSshData 流回 */
   /** W6：wantSid=重开指定实例槽（缺省由 main 分配：首实例=cid，多实例 cid#n）；响应 sid=落地实例 */
@@ -1281,7 +1396,15 @@ export interface CWBApi {
   onTermLocalData(cb: (e: TermLocalDataEvent) => void): Unsubscribe
   onTermLocalExit(cb: (e: TermLocalExitEvent) => void): Unsubscribe
   /** 第 2 步 W4：本机任务上下文占用（尾读会话 jsonl；确认单 4.2） */
-  taskUsageGet(cwd: string, sessionId: string): Promise<TaskUsageSnapshot>
+  taskUsageGet(cwd: string, sessionId: string, agentId?: AgentId, taskId?: string): Promise<TaskUsageSnapshot>
+  /** P2：远程任务用量（VM 侧 jsonl 尾读，按 agent 解析；失败=空快照） */
+  remoteTaskUsageGet(
+    connectionId: string,
+    cwd: string,
+    sessionId: string,
+    agentId?: AgentId,
+    taskId?: string
+  ): Promise<TaskUsageSnapshot>
   /** 第 2 步 W4+：模型下拉探测结果（2026-12-01 所有者指令） */
   modelsDetectGet(taskId: string): Promise<ModelsDetectResult>
   /** 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json） */

@@ -1,7 +1,7 @@
 import { spawn as ptySpawn, type IPty } from 'node-pty'
 import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import type { PtyDataEvent } from '../shared/types'
+import type { AgentAdapter, AgentSpawnArgsCtx, PtyDataEvent } from '../shared/types'
 import type { PtyBackend } from './pty-backend'
 import {
   IS_WIN,
@@ -218,13 +218,36 @@ export class PtyManager implements PtyBackend {
     this.spawn(taskId, claudeCmd, claudeArgs, cwd, providerEnv)
   }
 
+  /**
+   * P1：按 agent 适配器 spawn——可执行、参数、环境全部由适配器决定。
+   * env 不经 buildClaudeEnv（codebuddy 走平台 Auth，继承的 CODEBUDDY_* 会话标记已在适配器剥离）。
+   * win 的 .cmd 包装与 spawnClaude 同构；不存在二进制的同步失败仍由 spawn 的 ENOENT 分支兜底。
+   */
+  async spawnAgent(
+    taskId: string,
+    adapter: AgentAdapter,
+    ctx: AgentSpawnArgsCtx,
+    cwd: string
+  ): Promise<void> {
+    const bin = await adapter.resolveBin()
+    const args = adapter.buildArgs(ctx)
+    const env = adapter.buildEnv()
+    if (IS_WIN) {
+      this.spawn(taskId, 'cmd.exe', ['/c', bin, ...args], cwd, undefined, env)
+      return
+    }
+    this.spawn(taskId, bin, args, cwd, undefined, env)
+  }
+
   /** 通用 PTY spawn（首启 80x24，重开沿用记忆尺寸；TERM=xterm-256color，PATH/HOME 经 process.env 自然透传） */
   spawn(
     taskId: string,
     file: string,
     args: string[],
     cwd: string,
-    providerEnv?: Record<string, string>
+    providerEnv?: Record<string, string>,
+    /** P1：适配器已构建好的完整环境（给 codebuddy 用）；提供时不再经 buildClaudeEnv */
+    envOverride?: Record<string, string>
   ): void {
     if (this.ptys.has(taskId)) throw new Error(`PTY already running for task ${taskId}`)
     const size = this.lastSize.get(taskId) ?? { cols: 80, rows: 24 }
@@ -239,7 +262,7 @@ export class PtyManager implements PtyBackend {
         cols: size.cols,
         rows: size.rows,
         cwd,
-        env: buildClaudeEnv(providerEnv)
+        env: envOverride ?? buildClaudeEnv(providerEnv)
       })
     } catch (err) {
       this.synthSpawnFail(taskId, err instanceof Error ? err.message : String(err))
@@ -260,7 +283,7 @@ export class PtyManager implements PtyBackend {
   private synthSpawnFail(taskId: string, reason: string): void {
     const text =
       `\r\n[cwb] spawn 失败 / spawn failed: ${reason}\r\n` +
-      `[cwb] claude CLI 未安装或未解析时：设置中心可安装（官方 install.sh）；任务置退出，安装后可恢复。\r\n`
+      `[cwb] agent CLI 未安装或未解析时：请先安装对应 CLI（claude 可在设置中心安装）；任务置退出，安装后可恢复。\r\n`
     this.callbacks.onData({ taskId, data: text })
     this.callbacks.onExit(taskId, 127)
   }

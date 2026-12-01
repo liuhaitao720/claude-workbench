@@ -6,9 +6,15 @@
  * 行内 ⟳=--resume 重启兜底。档位别名行取消（provider 场景下 CLI 默认档位名无意义）。
  * 模型配置与任务同侧：远程任务由 main 读 VM 侧 providers.json 并以 VM 视角探测（ModelsDetectGet）。
  */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { DeliverablesResult, ModelsDetectResult, TaskRecord, TransferItem } from '../../../shared/types'
+import type {
+  DeliverablesResult,
+  ModelsDetectResult,
+  TaskRecord,
+  TaskUsageSnapshot,
+  TransferItem
+} from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
@@ -38,6 +44,13 @@ export function computeXferPosBesideFiles(
 
 /** 4.4 内置模型窗口表：现行全系 200k */
 const MODEL_WINDOW = 200_000
+
+/**
+ * CodeBuddy 积分余额（2026-12-01 官方文档核实）：CLI 无余额命令、无公开 API；
+ * 余额只在官网个人主页「套餐与用量」可见（docs/ide/Account/usage）。
+ * 故 App 不解析 PTY、不读取账号令牌，只提供官网入口，数值留「—」不猜。
+ */
+const CODEBUDDY_USAGE_URL = 'https://www.codebuddy.cn/home/'
 
 /** 4 档（2026-12-01 恢复）：行内容=provider 配置 slotModels；标签用 i18n 档位名 */
 const SLOTS: Array<{
@@ -85,7 +98,7 @@ function writeClearedFiles(taskId: string, state: ClearedFilesState): void {
 
 export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: boolean }): React.JSX.Element {
   const tr = useI18n()
-  const usage = useAppStore((s) => s.usageByTask[task.id])
+  const localUsage = useAppStore((s) => s.usageByTask[task.id])
   const fetchUsage = useAppStore((s) => s.fetchTaskUsage)
   const inject = useAppStore((s) => s.switchTaskModelInject)
   const restart = useAppStore((s) => s.switchTaskModelRestart)
@@ -95,8 +108,12 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const [files, setFiles] = useState<DeliverablesResult | null>(null)
   const [sel, setSel] = useState('')
   const [copiedAt, setCopiedAt] = useState(0)
+  // 稳定回调：2s 轮询重渲染不得重置「已复制」自动隐藏定时器
+  const hideCopied = useCallback(() => setCopiedAt(0), [])
   // 2026-12-01 所有者指令：浮层内嵌传输进度/结果（任务 tab 未挂文件面板时也能看到）
   const [xfer, setXfer] = useState<TransferItem[]>([])
+  /** P2：远程任务用量（VM jsonl 尾读；本地任务仍用 store 的 2s 轮询） */
+  const [remoteUsage, setRemoteUsage] = useState<TaskUsageSnapshot | null>(null)
   // 2026-12-01 所有者指令：点[下载]直接弹出完整传输弹窗（与文件浮窗并存，不合并）
   const [xferPopOpen, setXferPopOpen] = useState(false)
   const [xferPopPos, setXferPopPos] = useState(() =>
@@ -105,14 +122,36 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const xferPopRef = useRef<HTMLDivElement>(null)
   const filesPopRef = useRef<HTMLDivElement>(null)
   const taskCid = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
+  const usage = remote ? remoteUsage : localUsage
 
-  // 4.2：本机任务前台 2s 轮询；远程不轮询（显示「—」——jsonl 在 VM 侧，随第 3 步发版）
+  // 4.2：本机任务前台 2s 轮询；P2 远程任务经 VM jsonl 尾读同样 2s 轮询
   useEffect(() => {
     if (remote) return
     void fetchUsage(task.id)
     const h = setInterval(() => void fetchUsage(task.id), 2000)
     return () => clearInterval(h)
   }, [task.id, remote, fetchUsage])
+
+  useEffect(() => {
+    if (!remote || taskCid === undefined || taskCid === '') return
+    let alive = true
+    const tick = (): void => {
+      void window.cwb
+        .remoteTaskUsageGet(taskCid, task.cwd, task.sessionId, task.agentId, task.id)
+        .then((snap) => {
+          if (alive) setRemoteUsage(snap)
+        })
+        .catch(() => {
+          /* 读失败保留旧值（占用条不闪） */
+        })
+    }
+    tick()
+    const h = setInterval(tick, 2000)
+    return () => {
+      alive = false
+      clearInterval(h)
+    }
+  }, [remote, taskCid, task.cwd, task.sessionId, task.agentId])
 
   useEffect(() => {
     if (!open) return
@@ -445,12 +484,16 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
           onClick={() => setOpen((v) => !v)}
         >
           <Icon name="cpu" size={12} />
-          {tr('term.modelCurrentBtn')}
+          {task.agentId === 'codebuddy' ? tr('term.modelSwitch') : tr('term.modelCurrentBtn')}
           <Icon name="chevron-down" size={12} />
         </button>
-        <span className="ctxbar-model mono" data-testid="current-model" title={currentRaw !== '' ? currentRaw : undefined}>
-          {currentDisplay}
-        </span>
+        {/* 2026-12-01 所有者指令：CodeBuddy 无法可靠查询费率/当前模型——隐藏这两项，
+            只保留「切换」按钮与弹窗内的原生 /model 面板入口；claude 行为不变。 */}
+        {task.agentId !== 'codebuddy' && (
+          <span className="ctxbar-model mono" data-testid="current-model" title={currentRaw !== '' ? currentRaw : undefined}>
+            {currentDisplay}
+          </span>
+        )}
         {open && (
           <div className="term-model-pop" role="menu" aria-label={tr('term.modelTitle')}>
             {slotEntries.length > 0 && (
@@ -537,11 +580,47 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
             ) : slotEntries.length === 0 ? (
               <span className="term-model-detect-empty">{tr('term.modelNone')}</span>
             ) : null}
+            {task.agentId === 'codebuddy' && (
+              <>
+                <div className="ctx-sep" />
+                {/* CodeBuddy 原生 /model 面板：模型/倍率/思考强度由 CLI 自己渲染，天然一致 */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ctx-menu-item"
+                  data-testid="model-native-panel"
+                  onClick={() => {
+                    void window.cwb.ptyWrite(task.id, '/model\r')
+                    setOpen(false)
+                  }}
+                >
+                  {tr('term.modelNativePanel')}
+                </button>
+                {/* 积分余额：官方文档只有官网入口（CLI 无命令、无公开 API），App 不碰令牌也不猜数值 */}
+                <div className="term-credit-row" data-testid="credit-balance">
+                  <span className="term-model-detect-label">{tr('term.creditBalance')}</span>
+                  <span className="term-credit-value mono" data-testid="credit-value">
+                    —
+                  </span>
+                  <button
+                    type="button"
+                    className="btn small"
+                    data-testid="credit-open-btn"
+                    title={tr('term.creditOpenTip')}
+                    aria-label={tr('term.creditOpenTip')}
+                    onClick={() => void window.cwb.openExternal(CODEBUDDY_USAGE_URL)}
+                  >
+                    {tr('term.creditOpen')}
+                  </button>
+                </div>
+                <span className="term-credit-hint">{tr('term.creditHint')}</span>
+              </>
+            )}
           </div>
         )}
       </span>
       {/* 2026-12-01 所有者指令：复制成功自动隐藏提示（aria-live 礼貌级、不抢焦点） */}
-      {copiedAt > 0 && <CopiedHint at={copiedAt} onDone={() => setCopiedAt(0)} label={tr('term.copied')} />}
+      {copiedAt > 0 && <CopiedHint at={copiedAt} onDone={hideCopied} label={tr('term.copied')} />}
       {remote ? (
         <span className="occ-text" data-testid="usage-text">
           —

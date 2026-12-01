@@ -206,9 +206,18 @@ export class RemotePtyManager implements PtyBackend {
     claudeArgs: string[],
     cwd: string,
     name?: string,
-    projectName?: string
+    projectName?: string,
+    /** P2：非 claude agent 的 bin/envDenylist；缺省=claude 原行为 */
+    opts?: { bin?: string; envDenylist?: readonly string[] }
   ): Promise<RemoteSpawnOutcome> {
-    return this.spawnOrAttach(taskId, [this.claudeBin, ...claudeArgs], cwd, name, projectName)
+    return this.spawnOrAttach(
+      taskId,
+      [opts?.bin ?? this.claudeBin, ...claudeArgs],
+      cwd,
+      name,
+      projectName,
+      opts?.envDenylist
+    )
   }
 
   /** 通用 spawn（argv[0]=可执行文件）；异步失败经 onServerLog 降级（接口为 void） */
@@ -429,7 +438,8 @@ export class RemotePtyManager implements PtyBackend {
     argv: string[],
     cwd: string,
     name?: string,
-    projectName?: string
+    projectName?: string,
+    envDenylist?: readonly string[]
   ): Promise<RemoteSpawnOutcome> {
     if (this.tasks.has(taskId)) throw new Error(`PTY already running for task ${taskId}`)
     if (this.spawning.has(taskId)) throw new Error(`PTY spawn in progress for task ${taskId}`)
@@ -469,7 +479,7 @@ export class RemotePtyManager implements PtyBackend {
           cols: size.cols,
           rows: size.rows,
           ...(settingsPath !== undefined ? { settingsPath } : {}),
-          envDenylist: [...REMOTE_ENV_DENYLIST],
+          envDenylist: [...(envDenylist ?? REMOTE_ENV_DENYLIST)],
           // v2.0.2：任务名上行（服务器侧 webhook 推送文案；旧 server 忽略多余字段）
           ...(name !== undefined && name !== '' ? { name } : {}),
           // v2.2.1：项目名上行（推送「任务（项目）」文案）

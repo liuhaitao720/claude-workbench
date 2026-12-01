@@ -379,6 +379,25 @@ async function closeMenu(): Promise<void> {
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
 }
 
+describe('任务行 agent CLI 徽标（2026-12-01：左侧任务栏区分 claude / codebuddy）', () => {
+  it('缺省 claude 显示 claude；codebuddy 任务显示 codebuddy，完整名进 aria-label/title', () => {
+    useAppStore.setState({
+      tasks: [
+        makeTask({ id: 'ta', projectId: 'pl', name: 'A' }),
+        makeTask({ id: 'tb', projectId: 'pl', name: 'B', agentId: 'codebuddy' })
+      ]
+    })
+    renderTree()
+    const a = within(taskRow('ta')).getByTestId('task-agent-badge')
+    const b = within(taskRow('tb')).getByTestId('task-agent-badge')
+    expect(a.textContent).toBe('claude')
+    expect(b.textContent).toBe('codebuddy')
+    expect(b.getAttribute('data-agent')).toBe('codebuddy')
+    expect(b.getAttribute('aria-label')).toContain('codebuddy')
+    expect(b.getAttribute('title')).toContain('codebuddy')
+  })
+})
+
 describe('任务行右键菜单（4.20 / 4.22 / 4.23）', () => {
   it('右键任务行出菜单；首项「打开 / 切换到此任务」，其余项与 ⋯ 菜单逐项一致（数量与文案）', async () => {
     useAppStore.setState({
