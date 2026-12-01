@@ -778,7 +778,7 @@ describe('SSH 视图下的胶囊区（1.15 / 3.4）', () => {
     const ids = Array.from(screen.getByTestId('tab-capsules').querySelectorAll('[data-testid]')).map(
       (el) => el.getAttribute('data-testid')
     )
-    expect(ids).toEqual(['tab-term', 'attention-capsule'])
+    expect(ids).toEqual(['tab-projects', 'tab-term', 'attention-capsule'])
   })
 
   it('点胶囊 = 退出 SSH 视图并打开收件箱（SSH 台留存不断 shell）；收件箱不在 SSH 视图内展开', () => {

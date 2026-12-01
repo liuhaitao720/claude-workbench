@@ -348,6 +348,22 @@ function CapsuleZone({ pendingCount, inboxOpen, sshActive, capsuleRef }: Capsule
 
   return (
     <div className="tab-cap" data-testid="tab-capsules">
+      {/* 2026-12-01 所有者验收 + ui-ux-pro-max §9（persistent-nav/nav-label-icon）：SSH 前台的可见返回途径。
+          放胶囊区（全局常驻主导航带）而非 SSH 侧栏——第一步确认单 4.3 钉死侧栏纯服务器列表零项目元素；
+          只换前台、不断 shell、控制台 tab 保留（与「从 SSH 切回任务只换前台」同哲学） */}
+      {sshActive && (
+        <button
+          type="button"
+          className="tab-cap-btn"
+          data-testid="tab-projects"
+          title={tr('ssh.backToProjects')}
+          aria-label={tr('ssh.backToProjects')}
+          onClick={() => useAppStore.setState({ sshActive: false })}
+        >
+          <Icon name="folder" size={14} />
+          <span className="tab-cap-text">{tr('ssh.backToProjects')}</span>
+        </button>
+      )}
       {!sshActive && (
         <button
           type="button"

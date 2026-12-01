@@ -53,4 +53,24 @@ describe('第 2 步 W3 SSH 侧栏分组（目录）折叠（确认单 6.1–6.4�
     expect(defBox.querySelector('.ssh-srv-list')).toBeNull()
     await waitFor(() => expect(api.setAppSettings).toHaveBeenCalledWith({ sshGroupCollapsed: { '': true } }))
   })
+
+  it('SSH 视图可见返回途径（2026-12-01 所有者验收 + ui-ux 裁决入胶囊区）：「返回项目」只换前台、不断 shell、保留控制台 tab；侧栏保持纯服务器列表', async () => {
+    installCwbMock({ connections: [c1] })
+    render(<App />)
+    await act(async () => {})
+    act(() => {
+      useAppStore.setState({ sshActive: true, sshConsoleCid: 'c1', sshOpenCids: ['c1'] })
+    })
+    const back = await screen.findByTestId('tab-projects')
+    expect(back.textContent).toContain('返回项目')
+    // 4.3 侧栏纯度：返回入口不在 SSH 侧栏头部
+    expect(screen.queryByTestId('ssh-back-to-projects')).toBeNull()
+    fireEvent.click(back)
+    const s = useAppStore.getState()
+    expect(s.sshActive).toBe(false)
+    expect(s.sshOpenCids).toEqual(['c1']) // 控制台保留、shell 不断
+    expect(s.sshConsoleCid).toBe('c1')
+    // 回开发视图后胶囊不再渲染返回入口（无冗余）
+    expect(screen.queryByTestId('tab-projects')).toBeNull()
+  })
 })
