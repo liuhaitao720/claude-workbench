@@ -311,12 +311,16 @@ export interface DiffListResult {
 /** v2.1.0 SSH 纯终端输出流事件（ssh2 shell → xterm） */
 export interface SshDataEvent {
   connectionId: string
+  /** W6（2026-12-01）实例 id：首实例=cid（缺省同 connectionId，旧消费方兼容），多实例 cid#n */
+  sid?: string
   data: string
 }
 
 /** v2.1.0 SSH 纯终端会话结束事件（远端退出/断连/本地关闭） */
 export interface SshClosedEvent {
   connectionId: string
+  /** W6 实例 id（缺省=connectionId，兼容） */
+  sid?: string
 }
 
 /** 第 2 步 W1 本机终端会话（term-local.* 通道组 DTO；确认单 2.1/2.2/2.6） */
@@ -1228,7 +1232,8 @@ export interface CWBApi {
   onReviewHint(cb: (e: ReviewHintEvent) => void): Unsubscribe
   // ── v2.1.0 SSH 纯终端（不启 claude CLI）─────────────────────────
   /** 打开裸 shell（同连接重开=先关旧会话）；输出经 onSshData 流回 */
-  openSshShell(connectionId: string): Promise<{ ok: boolean; error?: string }>
+  /** W6：wantSid=重开指定实例槽（缺省由 main 分配：首实例=cid，多实例 cid#n）；响应 sid=落地实例 */
+  openSshShell(connectionId: string, wantSid?: string): Promise<{ ok: boolean; error?: string; sid?: string }>
   /** 键入透传（SEND 面，无往返） */
   writeSshShell(connectionId: string, data: string): void
   /** 栅格同步 */

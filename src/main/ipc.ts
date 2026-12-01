@@ -2239,17 +2239,30 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   )
 
   // ── v2.1.0 SSH 纯终端（不启 claude CLI——裸 shell，不建任务/不写 tasks.json）──
-  // 每连接至多一个会话（渲染层单槽）；重开=先关旧。会话输出 broadcast SshData；
-  // 结束（远端退出/断连/本地关）broadcast SshClosed 并清表。断连由 ssh2 通道自身
-  // 关闭驱动 onClose——连接层无需额外清理钩子。
-  const sshShells = new Map<string, SshShellSession>()
-  const closeSshShellOf = (connectionId: string): void => {
-    const session = sshShells.get(connectionId)
-    sshPendingShellSize.delete(connectionId) // v2.2.1：随关清积压（防泄给下一个新会话）
-    if (session === undefined) return
-    sshShells.delete(connectionId) // 先删——session.close() 触发的 onClose 见 map 未持有即不广播
+  // 2026-12-01 所有者指令（W6 同连接多实例）：会话按实例 sid 键控——首实例 sid=cid
+  // （旧键/旧事件/旧测试全兼容），第二实例起 `${cid}#n`；ssh2 连接多路复用不变，
+  // 每实例独立 shell 通道。重开=先关旧再开新（同 sid 槽）。
+  const sshShells = new Map<string, { cid: string; session: SshShellSession }>()
+  const sidCidOf = (sid: string): string => {
+    const i = sid.indexOf('#')
+    return i < 0 ? sid : sid.slice(0, i)
+  }
+  const allocSid = (cid: string, wantSid?: string): string => {
+    if (wantSid !== undefined && wantSid !== '' && sidCidOf(wantSid) === cid && !sshShells.has(wantSid)) {
+      return wantSid
+    }
+    if (!sshShells.has(cid)) return cid
+    let n = 2
+    while (sshShells.has(`${cid}#${n}`)) n += 1
+    return `${cid}#${n}`
+  }
+  const closeSshShellOf = (sid: string): void => {
+    const entry = sshShells.get(sid)
+    sshPendingShellSize.delete(sid) // v2.2.1：随关清积压（防泄给下一个新会话）
+    if (entry === undefined) return
+    sshShells.delete(sid) // 先删——session.close() 触发的 onClose 见 map 未持有即不广播
     try {
-      session.close()
+      entry.session.close()
     } catch {
       // 已死通道 close 抛错可忽略
     }
@@ -2260,40 +2273,41 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
    */
   const sshOpenChain = new Map<string, Promise<void>>()
   /**
-   * v2.2.1 首开宽度竞态修复：渲染层 fit 后立即发 resize，但 shell 会话可能尚未
-   * 建立（open 在途）——此前的 resize 被静默丢弃，会话停在 80×24 默认栅格而
-   * xterm 按真实宽度渲染 → 键入换行错位/覆盖行首（用户实测：切页后 active
-   * effect 补发 resize 才正常）。会话未立的 resize 先记这里，open 落地即补发。
+   * v2.2.1 首开宽度竞态修复（按 sid 积压）：会话未立的 resize 先记这里，open 落地即补发。
    */
   const sshPendingShellSize = new Map<string, { cols: number; rows: number }>()
-  ipcMain.handle(IpcChannels.SshShellOpen, async (_e, cid: unknown) => {
+  ipcMain.handle(IpcChannels.SshShellOpen, async (_e, cid: unknown, wantSid?: unknown) => {
     const c = asCid(cid)
     if (c === undefined) return { ok: false, error: 'no connection' }
+    const want = typeof wantSid === 'string' && wantSid !== '' ? wantSid : undefined
     // F6：per-cid 串行（在途 open 排队）——同 cid 双 open 交错必产生双活会话
     const prev = sshOpenChain.get(c) ?? Promise.resolve()
+    let allocated = ''
     const run = prev.catch(() => {}).then(async () => {
       if (ctx.connection.shell === undefined) {
         throw new Error('shell unsupported by connection manager')
       }
-      closeSshShellOf(c) // 重开=新会话（本地关——不广播 SshClosed，见 closeSshShellOf 注）
+      allocated = allocSid(c, want)
+      if (allocated === c) closeSshShellOf(c) // 首实例重开=新会话（本地关——不广播 SshClosed）
       const session = await ctx.connection.shell(c)
-      sshShells.set(c, session)
-      // v2.2.1：会话未立期间积压的栅格立即补发（首开宽度竞态——见上方注释）
-      const pending = sshPendingShellSize.get(c)
+      sshShells.set(allocated, { cid: c, session })
+      // v2.2.1：会话未立期间积压的栅格立即补发（首开宽度竞态）
+      const pending = sshPendingShellSize.get(allocated)
       if (pending !== undefined) {
-        sshPendingShellSize.delete(c)
+        sshPendingShellSize.delete(allocated)
         try {
           session.resize(pending.cols, pending.rows)
         } catch {
           // 刚立的通道 resize 失败可忽略——渲染层首数据还会再补一次
         }
       }
-      session.onData((chunk) => broadcast(IpcChannels.SshData, { connectionId: c, data: chunk }))
+      const sid = allocated
+      session.onData((chunk) => broadcast(IpcChannels.SshData, { connectionId: c, sid, data: chunk }))
       // F1：仅自然死亡（远端退出/断连）广播——map 仍持有=非本地关（本地关先删 map）
       session.onClose(() => {
-        if (sshShells.get(c) === session) {
-          sshShells.delete(c)
-          broadcast(IpcChannels.SshClosed, { connectionId: c })
+        if (sshShells.get(sid)?.session === session) {
+          sshShells.delete(sid)
+          broadcast(IpcChannels.SshClosed, { connectionId: c, sid })
         }
       })
     })
@@ -2305,28 +2319,27 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     )
     try {
       await run
-      return { ok: true }
+      return { ok: true, sid: allocated }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
-  ipcMain.on(IpcChannels.SshShellWrite, (_e, cid: string, data: string) => {
-    if (typeof cid !== 'string' || typeof data !== 'string') return
-    sshShells.get(cid)?.write(data)
+  ipcMain.on(IpcChannels.SshShellWrite, (_e, sid: string, data: string) => {
+    if (typeof sid !== 'string' || typeof data !== 'string') return
+    sshShells.get(sid)?.session.write(data)
   })
-  ipcMain.on(IpcChannels.SshShellResize, (_e, cid: string, cols: number, rows: number) => {
-    if (typeof cid !== 'string' || typeof cols !== 'number' || typeof rows !== 'number') return
-    const session = sshShells.get(cid)
-    if (session === undefined) {
+  ipcMain.on(IpcChannels.SshShellResize, (_e, sid: string, cols: number, rows: number) => {
+    if (typeof sid !== 'string' || typeof cols !== 'number' || typeof rows !== 'number') return
+    const entry = sshShells.get(sid)
+    if (entry === undefined) {
       // v2.2.1：会话未立（open 在途）——记下待补，open 落地即发（防首开 80×24 丢 resize）
-      sshPendingShellSize.set(cid, { cols, rows })
+      sshPendingShellSize.set(sid, { cols, rows })
       return
     }
-    session.resize(cols, rows)
+    entry.session.resize(cols, rows)
   })
-  ipcMain.handle(IpcChannels.SshShellClose, (_e, cid: unknown) => {
-    const c = asCid(cid)
-    if (c !== undefined) closeSshShellOf(c)
+  ipcMain.handle(IpcChannels.SshShellClose, (_e, sid: unknown) => {
+    if (typeof sid === 'string' && sid !== '') closeSshShellOf(sid)
   })
 
   // ── 第 2 步 W1 本机终端（term-local.*；确认单 2.1/2.2/2.6）─────────────

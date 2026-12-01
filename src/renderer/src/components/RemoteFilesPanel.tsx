@@ -68,7 +68,9 @@ interface EditorState {
   conflict: boolean
 }
 
-export function RemoteFilesPanel({ connectionId }: { connectionId: string }) {
+export function RemoteFilesPanel({ connectionId, sid }: { connectionId: string; sid?: string }) {
+  // W6（2026-12-01）：跟随按实例 sid 匹配（面板挂在活动实例下；sid 缺省回退 connectionId 兼容旧调用）
+  const followActiveSid = sid ?? connectionId
   const t = useI18n()
   const connections = useAppStore((s) => s.connections)
   const [st, setSt] = useState<PanelState>({ path: '', entries: [], loading: true, error: '' })
@@ -176,9 +178,9 @@ export function RemoteFilesPanel({ connectionId }: { connectionId: string }) {
   const followEnabled = useAppStore((s) => s.sshFollowEnabled)
   const setSshFollowEnabled = useAppStore((s) => s.setSshFollowEnabled)
   // 2026-12-01 所有者指令：标题栏显示本连接的当前跟随目录（无则「—」）
-  const followPath = follow !== null && follow.connectionId === connectionId ? follow.path : null
+  const followPath = follow !== null && (follow.sid ?? follow.connectionId) === followActiveSid ? follow.path : null
   useEffect(() => {
-    if (follow === null || follow.connectionId !== connectionId) return
+    if (follow === null || (follow.sid ?? follow.connectionId) !== followActiveSid) return
     // 显式定位（项目菜单/任务上下文）恒导航；OSC 7 跟随受开关门控。
     // v2.1.6 语义（用户需求）：面板手动切目录后终端没动（OSC 同路径，SshTermPane
     // 去重不产 seq）不拽回；终端真 cd 了（路径变）这里直接跟到新目录。
@@ -193,7 +195,7 @@ useEffect(() => {
     const f = s.sshFollowDir
     if (
       f !== null &&
-      f.connectionId === connectionId &&
+      (f.sid ?? f.connectionId) === followActiveSid &&
       (f.source === 'explicit' || s.sshFollowEnabled)
     ) {
       return // 跟随 effect 会导航——别再发一份竞速请求

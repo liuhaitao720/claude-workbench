@@ -383,10 +383,11 @@ const api: CWBApi = {
     return () => ipcRenderer.removeListener(IpcChannels.ReviewHint, listener)
   },
   // v2.1.0 SSH 纯终端
-  openSshShell: (connectionId) =>
-    ipcRenderer.invoke(IpcChannels.SshShellOpen, connectionId) as Promise<{
+  openSshShell: (connectionId, wantSid) =>
+    ipcRenderer.invoke(IpcChannels.SshShellOpen, connectionId, wantSid) as Promise<{
       ok: boolean
       error?: string
+      sid?: string
     }>,
   writeSshShell: (connectionId, data) => {
     void ipcRenderer.send(IpcChannels.SshShellWrite, connectionId, data)

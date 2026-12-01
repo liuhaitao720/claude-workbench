@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, RefObject } from 'react'
 import type { ConnectionRuntimeState, TaskRecord } from '../../../shared/types'
-import { resolveTerminalTarget, selectPendingTasks, selectTabSequence, useAppStore } from '../store'
+import { resolveTerminalTarget, selectPendingTasks, selectTabSequence, sidCidOf, sidIndexOf, useAppStore } from '../store'
 import type { TabSeqItem, TermLocalRecord } from '../store'
 import { useI18n } from '../i18n'
 import { beginTabStripNavigation, endTabStripNavigation } from '../hooks/tab-strip-nav'
@@ -9,6 +9,7 @@ import { AttentionInbox } from './AttentionInbox'
 import { CloseTerminalDialog } from './CloseTerminalDialog'
 import { openGitWorkbench, resolveGitWorkbenchTarget } from './CommandPalette'
 import { SurfaceBoundary } from './ErrorBoundary'
+import { SidebarMenu } from './SidebarMenu'
 import { Icon } from './icons'
 import { TaskStatusDot } from './TaskStatusDot'
 import { connStateText } from './statusVisual'
@@ -78,6 +79,9 @@ export function TabBar() {
   const gitPanel = useAppStore((s) => s.gitPanel)
   const gitActive = useAppStore((s) => s.gitActive)
   const termLocals = useAppStore((s) => s.termLocals)
+  // W6：SSH tab 右键「复制连接开新终端」菜单锚点
+  const [sshDupMenu, setSshDupMenu] = useState<{ x: number; y: number; sid: string } | null>(null)
+  const sshDupNullBtn = useRef<HTMLButtonElement>(null)
   const termById = useMemo(() => new Map(termLocals.map((t) => [t.id, t])), [termLocals])
   const [closeConfirmId, setCloseConfirmId] = useState<string | null>(null)
   const sshConsoleCid = useAppStore((s) => s.sshConsoleCid)
@@ -224,6 +228,10 @@ export function TabBar() {
                   current={sshConsoleCid === item.connectionId}
                   {...shell(i)}
                   onKeyDown={onTabKeyDown}
+                  onDuplicate={(sid, e) => {
+                    e.preventDefault()
+                    setSshDupMenu({ x: e.clientX, y: e.clientY, sid })
+                  }}
                 />
               )
             }
@@ -246,6 +254,23 @@ export function TabBar() {
       </SurfaceBoundary>
       {/* 待处理收件箱：自带入 Esc 栈与错误边界，经 portal 挂 body（层级 160，契约 C-13）；关闭时返回 null */}
       <AttentionInbox triggerRef={capsuleRef} />
+      {/* W6：SSH tab 右键菜单（复制连接开新实例） */}
+      <button ref={sshDupNullBtn} style={{ display: 'none' }} aria-hidden="true" tabIndex={-1} />
+      {sshDupMenu !== null && (
+        <SidebarMenu
+          triggerRef={sshDupNullBtn}
+          anchor={{ x: sshDupMenu.x, y: sshDupMenu.y }}
+          onClose={() => setSshDupMenu(null)}
+          items={[
+            {
+              label: tr('ssh.dupTab'),
+              onClick: () => {
+                void useAppStore.getState().duplicateSshConsole(sshDupMenu.sid)
+              }
+            }
+          ]}
+        />
+      )}
       {closeConfirmId !== null && termById.get(closeConfirmId) !== undefined && (
         <CloseTerminalDialog
           record={termById.get(closeConfirmId) as TermLocalRecord}
@@ -578,10 +603,15 @@ function SshTab({
   index,
   selected,
   tabbable,
-  onKeyDown
-}: TabShellProps & { connectionId: string; current: boolean }) {
+  onKeyDown,
+  onDuplicate
+}: TabShellProps & { connectionId: string; current: boolean; onDuplicate: (sid: string, e: ReactMouseEvent) => void }) {
+  // W6（2026-12-01）：connectionId 实为实例 sid；首实例单级名，第二实例起两级名「连接 › 终端 n」
+  const sid = connectionId
+  const cid = sidCidOf(sid)
+  const n = sidIndexOf(sid)
   const tr = useI18n()
-  const conn = useAppStore((s) => s.connections.find((c) => c.id === connectionId))
+  const conn = useAppStore((s) => s.connections.find((c) => c.id === cid))
   const activateSshConsoleCid = useAppStore((s) => s.activateSshConsoleCid)
   return (
     <div
@@ -589,17 +619,34 @@ function SshTab({
       aria-selected={selected}
       className={selected ? 'tab ssh-tab active' : 'tab ssh-tab'}
       data-testid={current ? 'ssh-tab' : undefined}
-      data-connection-id={connectionId}
+      data-connection-id={sid}
       data-seq-index={index}
       tabIndex={tabbable ? 0 : -1}
-      onClick={() => activateSshConsoleCid(connectionId)}
+      onClick={() => activateSshConsoleCid(sid)}
+      onContextMenu={(e) => onDuplicate(sid, e)}
       onKeyDown={onKeyDown}
-      title={conn !== undefined ? `${conn.user}@${conn.host}:${conn.port}` : connectionId}
+      title={
+        conn !== undefined
+          ? `${conn.user}@${conn.host}:${conn.port}${n > 1 ? ` · ${tr('ssh.tabInstance', { n: String(n) })}` : ''}`
+          : sid
+      }
     >
       <span className="ssh-tab-icon" aria-hidden="true">
         ▣
       </span>
-      <span className="tab-name">{tr('ssh.tabLabel', { name: conn?.name ?? connectionId })}</span>
+      <span className="tab-name">
+        {n > 1 ? (
+          <>
+            <span className="tab-proj">{conn?.name ?? cid}</span>
+            <span className="tab-sep2" aria-hidden="true">
+              ›
+            </span>
+            <span className="tab-task">{tr('ssh.tabInstance', { n: String(n) })}</span>
+          </>
+        ) : (
+          tr('ssh.tabLabel', { name: conn?.name ?? cid })
+        )}
+      </span>
       <button
         type="button"
         className="tab-close"

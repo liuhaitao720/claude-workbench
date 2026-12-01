@@ -392,7 +392,7 @@ function runBootstrapRound(connectionId: string, dir: string | undefined, allowR
 }
 
 export function emitSshData(e: SshDataEvent): void {
-  const set = sshDataListeners.get(e.connectionId)
+  const set = sshDataListeners.get(e.sid ?? e.connectionId)
   if (set !== undefined && set.size > 0) {
     for (const cb of set) cb(e.data)
     return
@@ -548,6 +548,16 @@ export interface TermLocalRecord {
  * 或 SSH 视图在前台）。cycleTab / jumpToTab（Ctrl+Tab / Ctrl+1..9）共用；TabBar 改渲染条件时
  * 这里要一起改。
  */
+/** W6（2026-12-01）：SSH 控制台实例 id 解析——首实例 sid=cid（旧键全兼容），多实例 cid#n */
+export const sidCidOf = (sid: string): string => {
+  const i = sid.indexOf('#')
+  return i < 0 ? sid : sid.slice(0, i)
+}
+export const sidIndexOf = (sid: string): number => {
+  const i = sid.indexOf('#')
+  return i < 0 ? 1 : Number(sid.slice(i + 1))
+}
+
 export function selectTabSequence(
   s: Pick<
     AppState,
@@ -834,7 +844,7 @@ interface AppState {
    * v2.1.1 目录跟随（用户需求：shell cd 后文件面板自动进入对应目录）：
    * OSC 7 / 初始定位写入，RemoteFilesPanel 按 seq 变化导航。
    */
-  sshFollowDir: { connectionId: string; path: string; seq: number; source: 'osc' | 'explicit' } | null
+  sshFollowDir: { sid?: string; connectionId: string; path: string; seq: number; source: 'osc' | 'explicit' } | null
   /** 目录跟随开关（默认开；关闭后 OSC 7 只更新不导航） */
   sshFollowEnabled: boolean
   /** 显式定位（项目菜单/任务上下文打开 SSH 终端直达项目目录） */
@@ -859,6 +869,8 @@ interface AppState {
   /** 激活 SSH 控制台前台（虚拟 tab 点击 / Ctrl+Shift+S） */
   activateSshConsole: () => void
   /** 第 2 步 W1 本机终端：打开（每项目+cwd 单实例，已存在则聚焦）/ 聚焦 / 关闭 / 重开 */
+  /** W6（2026-12-01）：tab 栏「复制连接」开同连接新实例（继承源台跟随目录） */
+  duplicateSshConsole: (sid: string) => Promise<void>
   openTermLocal: (projectId: string, cwd?: string) => Promise<void>
   activateTermLocal: (id: string) => void
   closeTermLocal: (id: string) => Promise<void>
@@ -1123,7 +1135,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
     void get().loadConnectionsFlow()
     // v2.1.0 F4：SSH 台目标连接被删 → 先断 shell 会话再清台（级联对齐 reviewGone）
-    if (get().sshConsoleCid === id) void window.cwb.closeSshShell(id).catch(() => {})
+    // W6：关该连接全部实例 shell（sid 循环）；首实例 sid=cid 兼容旧形态
+    for (const sid of get().sshOpenCids.filter((x) => sidCidOf(x) === id)) {
+      void window.cwb.closeSshShell(sid).catch(() => {})
+    }
     set((s) => {
       const ids = new Set(projects.map((p) => p.id))
       const tasks = s.tasks.filter((t) => ids.has(t.projectId))
@@ -1144,10 +1159,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // v2.1.0 F4（评审）：SSH 控制台目标连接被删 → 台一并关（防空名 tab+死按钮）
       const sshGone = s.sshConsoleCid === id
       // v2.1.5：多台下也把该连接从「已开台」清单剔除（其余台不受影响）
-      const sshOpenCids = s.sshOpenCids.filter((c) => c !== id)
-      const sshDeadCids = s.sshDeadCids.filter((c) => c !== id)
+      const sshOpenCids = s.sshOpenCids.filter((c) => sidCidOf(c) !== id)
+      const sshDeadCids = s.sshDeadCids.filter((c) => sidCidOf(c) !== id)
       sshDirIntent.delete(id)
-      if (s.sshOpenCids.includes(id)) void window.cwb.closeSshShell(id)
       return {
         projects,
         tasks,
@@ -1431,36 +1445,42 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (get().connections.every((c) => c.id !== connectionId)) return
     const wantDir = dir !== undefined && dir.trim() !== '' ? dir.trim() : undefined
     if (wantDir !== undefined) sshDirIntent.set(connectionId, wantDir)
-    const cur = get().sshConsoleCid
-    if (cur === connectionId) {
-      // 会话死后台重开（冻结层「重开」也走这里——open=后端关旧建新）
+    // W6（2026-12-01 所有者指令：同连接多实例）：控制台 id = 实例 sid（首实例 sid=cid，
+    // 多实例 cid#n）。纯入口复用当前前台台（同档）否则该档首台；定向入口（带 dir）落同一台补 cd。
+    const s0 = get()
+    const cur =
+      (s0.sshConsoleCid !== null && sidCidOf(s0.sshConsoleCid) === connectionId
+        ? s0.sshConsoleCid
+        : (s0.sshOpenCids.find((x) => sidCidOf(x) === connectionId) ?? null))
+    if (cur !== null && cur === s0.sshConsoleCid) {
+      // 会话死后台重开（冻结层「重开」也走这里——open=后端关旧建新，wantSid 保住实例槽）
       if (get().sshSessionDead) {
-        cancelSshBootstrap(connectionId)
-        discardSshData(connectionId) // 清死会话残留，防旧尾巴回放进新终端
+        cancelSshBootstrap(cur)
+        discardSshData(cur) // 清死会话残留，防旧尾巴回放进新终端
         set({
           sshActive: true,
           reviewActive: false,
-      gitActive: false,
+          gitActive: false,
           sshSessionDead: false,
-          sshDeadCids: get().sshDeadCids.filter((c) => c !== connectionId)
+          sshDeadCids: get().sshDeadCids.filter((c) => c !== cur)
         })
         try {
-          await window.cwb.closeSshShell(connectionId)
+          await window.cwb.closeSshShell(cur)
         } catch {
           /* 已死可忽略 */
         }
         try {
-          const r = await window.cwb.openSshShell(connectionId)
+          const r = await window.cwb.openSshShell(connectionId, cur)
           // 重开沿用该台的目录意图：定向打开过的重新 cd；裸进零注入（v2.2.1）
           const bootDir = wantDir ?? sshDirIntent.get(connectionId)
-          if (!r.ok && get().sshConsoleCid === connectionId) {
+          if (!r.ok && get().sshConsoleCid === cur) {
             set({
               sshSessionDead: true,
-              sshDeadCids: [...new Set([...get().sshDeadCids, connectionId])]
+              sshDeadCids: [...new Set([...get().sshDeadCids, cur])]
             })
             return
           }
-          if (r.ok) injectSshBootstrapWhenReady(connectionId, bootDir)
+          if (r.ok) injectSshBootstrapWhenReady(cur, bootDir)
         } catch {
           /* 失败留冻结层 */
         }
@@ -1468,67 +1488,99 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
       // 从开发窗口/项目上下文再来一次：补定向（cd + 跟随钩子）；裸激活不注入
       if (wantDir !== undefined) {
-        get().setSshFollowDir(connectionId, wantDir, 'explicit')
-        injectSshBootstrapWhenReady(connectionId, wantDir)
+        get().setSshFollowDir(cur, wantDir, 'explicit')
+        injectSshBootstrapWhenReady(cur, wantDir)
       }
-      set({ sshActive: true, reviewActive: false,
-      gitActive: false })
+      set({ sshActive: true, reviewActive: false, gitActive: false })
       return
     }
-    // v2.1.5：切换=换到该连接自己的台——已在运行则直接恢复（不重开、不关旧台）
-    const opened = get().sshOpenCids
-    if (opened.includes(connectionId)) {
+    // v2.1.5：切换=换到该连接自己的台——已在运行则直接恢复（不重开、不关旧台）；W6：台=sid
+    if (cur !== null) {
       set({
-        sshConsoleCid: connectionId,
+        sshConsoleCid: cur,
         sshActive: true,
         reviewActive: false,
-      gitActive: false,
-        sshSessionDead: get().sshDeadCids.includes(connectionId)
+        gitActive: false,
+        sshSessionDead: get().sshDeadCids.includes(cur)
       })
       if (wantDir !== undefined) {
         // 从开发窗口/项目上下文进入且台已在：只补 cd + 跟随钩子
-        get().setSshFollowDir(connectionId, wantDir, 'explicit')
-        if (!get().sshDeadCids.includes(connectionId))
-          injectSshBootstrapWhenReady(connectionId, wantDir)
+        get().setSshFollowDir(cur, wantDir, 'explicit')
+        if (!get().sshDeadCids.includes(cur)) injectSshBootstrapWhenReady(cur, wantDir)
       }
       return
     }
-    discardSshData(connectionId)
+    // 首开：先以 cid 占位入列，main 分配落地 sid（并发边况不同则纠正列表键）
+    const opened = get().sshOpenCids
+    let sid = connectionId
+    discardSshData(sid)
     set({
-      sshConsoleCid: connectionId,
+      sshConsoleCid: sid,
       sshActive: true,
       reviewActive: false,
       gitActive: false,
       sshSessionDead: false,
-      sshOpenCids: [...opened, connectionId]
+      sshOpenCids: [...opened, sid]
     })
     // v2.1.1 初始目录直达（任务/项目上下文）：面板先行定位
-    if (wantDir !== undefined) get().setSshFollowDir(connectionId, wantDir, 'explicit')
+    if (wantDir !== undefined) get().setSshFollowDir(sid, wantDir, 'explicit')
     try {
       const r = await window.cwb.openSshShell(connectionId)
-      // F2（评审）：失败落 dead 态——冻结层给出「重开会话」恢复入口（此前仅
-      // console.error，连上但无 shell=键入黑洞且无任何按钮）
-      if (!r.ok && get().sshConsoleCid === connectionId) {
+      if (r.ok && r.sid !== undefined && r.sid !== sid) {
+        const allocated = r.sid
+        set((st) => ({
+          sshOpenCids: st.sshOpenCids.map((x) => (x === sid ? allocated : x)),
+          sshConsoleCid: st.sshConsoleCid === sid ? allocated : st.sshConsoleCid
+        }))
+        if (wantDir !== undefined) get().setSshFollowDir(allocated, wantDir, 'explicit')
+        sid = allocated
+      }
+      // F2（评审）：失败落 dead 态——冻结层给出「重开会话」恢复入口
+      if (!r.ok && get().sshConsoleCid === sid) {
         console.error('[cwb] openSshShell failed:', r.error)
         set({
           sshSessionDead: true,
-          sshDeadCids: [...new Set([...get().sshDeadCids, connectionId])]
+          sshDeadCids: [...new Set([...get().sshDeadCids, sid])]
         })
         return
       }
-      // v2.2.1（用户指令）：**只有定向打开**（任务/项目上下文带目录——cd 进目录
-      // + 装 OSC 7 跟随钩子，幕布遮回显）才注入；裸进 SSH 终端零脚本直接连接
-      // （旧「每次开台都装钩子」废止）。面板手动切目录后：终端没动（OSC 同路径）
-      // 不拽回；终端真 cd 了（路径变）直接跟到新目录——SshTermPane 的 OSC 去重
-      // 天然给出这语义（跟随仅在装了钩子的定向会话内生效）。
-      injectSshBootstrapWhenReady(connectionId, wantDir)
+      // v2.2.1（用户指令）：只有定向打开才注入；裸进零脚本
+      injectSshBootstrapWhenReady(sid, wantDir)
     } catch (err) {
       console.error('[cwb] openSshShell failed:', err)
-      if (get().sshConsoleCid === connectionId)
+      if (get().sshConsoleCid === sid)
         set({
           sshSessionDead: true,
-          sshDeadCids: [...new Set([...get().sshDeadCids, connectionId])]
+          sshDeadCids: [...new Set([...get().sshDeadCids, sid])]
         })
+    }
+  },
+
+  // W6（2026-12-01 所有者指令）：tab 栏「复制连接」开同连接新实例——继承源台跟随目录（有则 cd）
+  duplicateSshConsole: async (sid) => {
+    const cid = sidCidOf(sid)
+    if (get().connections.every((c) => c.id !== cid)) return
+    const srcFollow = get().sshFollowDir
+    const dir = srcFollow !== null && srcFollow.sid === sid ? srcFollow.path : undefined
+    try {
+      const r = await window.cwb.openSshShell(cid)
+      if (!r.ok) return
+      const newSid = r.sid ?? cid
+      set((s) => ({
+        sshOpenCids: s.sshOpenCids.includes(newSid) ? s.sshOpenCids : [...s.sshOpenCids, newSid],
+        sshConsoleCid: newSid,
+        sshActive: true,
+        reviewActive: false,
+        gitActive: false,
+        sshSessionDead: false,
+        sshDeadCids: s.sshDeadCids.filter((c) => c !== newSid)
+      }))
+      if (dir !== undefined) {
+        get().setSshFollowDir(newSid, dir, 'explicit')
+        injectSshBootstrapWhenReady(newSid, dir)
+      }
+    } catch (err) {
+      console.error('[cwb] duplicateSshConsole failed:', err)
     }
   },
 
@@ -1646,7 +1698,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setSshFollowDir: (connectionId, path, source = 'osc') => {
     const cur = get().sshFollowDir
     const seq = (cur !== null && cur.connectionId === connectionId ? cur.seq : 0) + 1
-    set({ sshFollowDir: { connectionId, path, seq, source } })
+    set({ sshFollowDir: { sid: connectionId, connectionId: sidCidOf(connectionId), path, seq, source } })
   },
 
   setSshFollowEnabled: (on) => set({ sshFollowEnabled: on }),
@@ -2226,14 +2278,16 @@ export function initListeners(): () => void {
   // v2.1.0 SSH 纯终端：输出流经 emitSshData（缓冲/冲放）；会话结束关台
   const offSshData = window.cwb.onSshData?.((e) => emitSshData(e))
   const offSshClosed = window.cwb.onSshClosed?.((e: SshClosedEvent) => {
-    // v2.1.2 ③：无条件作废该连接的就绪门（后台连接关合同样不得悬空注入）
-    cancelSshBootstrap(e.connectionId)
+    // W6：死态/就绪门/缓冲按实例 sid 记（首实例 sid=cid，旧事件缺省回退 connectionId）
+    const sid = e.sid ?? e.connectionId
+    // v2.1.2 ③：无条件作废该台的就绪门（后台关合同样不得悬空注入）
+    cancelSshBootstrap(sid)
     const s = useAppStore.getState()
-    // v2.1.5：死态按连接记（后台台的死亡不污染当前台）；台仍留在已开清单——
-    // 切回能看到最后画面 + 冻结层「重开会话」（重开走 openSshConsole 同 cid 分支）
-    const dead = [...new Set([...s.sshDeadCids, e.connectionId])]
-    discardSshData(e.connectionId)
-    if (s.sshConsoleCid === e.connectionId) {
+    // v2.1.5：死态按台记（后台台的死亡不污染当前台）；台仍留在已开清单——
+    // 切回能看到最后画面 + 冻结层「重开会话」（重开走 openSshConsole wantSid 分支）
+    const dead = [...new Set([...s.sshDeadCids, sid])]
+    discardSshData(sid)
+    if (s.sshConsoleCid === sid) {
       // 会话死但台还开着——留台显示「会话已结束/重开」态，不清 sshConsoleCid
       useAppStore.setState({ sshSessionDead: true, sshDeadCids: dead })
     } else {

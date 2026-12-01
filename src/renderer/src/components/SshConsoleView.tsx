@@ -6,7 +6,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import type { ConnectionRecord } from '../../../shared/types'
-import { useAppStore, subscribeSshData } from '../store'
+import { sidCidOf, useAppStore, subscribeSshData } from '../store'
 import { inTabStripNavigation } from '../hooks/tab-strip-nav'
 import { useI18n } from '../i18n'
 import { dispatchTerminalShortcut } from '../shortcuts'
@@ -42,9 +42,11 @@ const SPLIT_MAX = 0.75
 const SPLIT_KEY_STEP = 0.06
 
 export function SshConsoleView({ connectionId }: { connectionId: string }) {
+  // W6（2026-12-01）：prop 实为实例 sid（首实例 sid=cid）；连接级信息经 cid 解析
+  const cid = sidCidOf(connectionId)
   const t = useI18n()
   const connections = useAppStore((s) => s.connections)
-  const connEntry = useAppStore((s) => s.connectionStates[connectionId])
+  const connEntry = useAppStore((s) => s.connectionStates[cid])
   const sessionDead = useAppStore(
     (s) => s.sshDeadCids.includes(connectionId) || s.sshSessionDead
   )
@@ -60,7 +62,7 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
   const nullBtnRef = useRef<HTMLButtonElement>(null)
   const split = dragSplit ?? clampSplit(uiSplit ?? 0.5)
   const connState = connEntry?.state ?? 'offline'
-  const conn: ConnectionRecord | undefined = connections.find((c) => c.id === connectionId)
+  const conn: ConnectionRecord | undefined = connections.find((c) => c.id === cid)
   const frozen = connState !== 'connected' || sessionDead
   // 台账：已开过的连接各留一台；当前连接尚未入册时（首帧）补上
   const panes = openCids.includes(connectionId) ? openCids : [...openCids, connectionId]
@@ -72,9 +74,9 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
 
   const reopen = (): void => {
     if (connState !== 'connected' && conn !== undefined) {
-      void connectFlow(connectionId)
+      void connectFlow(cid)
     }
-    void openSshConsole(connectionId) // open=重开 shell（后端关旧建新）
+    void openSshConsole(cid) // open=重开 shell（后端关旧建新）
   }
 
   // ── 分栏拖拽（mousedown → move → up；对齐 sidebar-resizer 先例）────────
@@ -118,7 +120,7 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
         <select
           className="settings-select ssh-conn-select"
           aria-label={t('ssh.connSelect')}
-          value={connectionId}
+          value={cid}
           onChange={(e) => switchConn(e.target.value)}
         >
           {connections.map((c) => (
@@ -251,7 +253,7 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
       {/* 下：远程文件面板（复用；同连接） */}
       <div className="ssh-files-host" style={{ height: `${Math.round((1 - split) * 1000) / 10}%` }}>
         {connState === 'connected' ? (
-          <RemoteFilesPanel connectionId={connectionId} />
+          <RemoteFilesPanel connectionId={cid} sid={connectionId} />
         ) : (
           <div className="ssh-files-frozen">{t('ssh.filesFrozen')}</div>
         )}
@@ -377,7 +379,7 @@ function SshTermPane({ cid, active }: { cid: string; active: boolean }) {
               const st = useAppStore.getState()
               if (st.sshFollowEnabled && st.sshConsoleCid === cid) {
                 const cur = st.sshFollowDir
-                if (cur === null || cur.path !== path || cur.connectionId !== cid) {
+                if (cur === null || cur.path !== path || (cur.sid ?? cur.connectionId) !== cid) {
                   st.setSshFollowDir(cid, path)
                 }
               }
