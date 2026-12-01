@@ -12,6 +12,7 @@ const conn1 = makeConnection({ id: 'c1', name: 'VM-Dev' })
 
 afterEach(() => {
   cleanup()
+  window.localStorage.removeItem('cwb-files-cleared-v1')
   useAppStore.setState({
     usageByTask: {},
     activeTaskId: null,
@@ -298,6 +299,67 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     fireEvent.click(await screen.findByTestId('files-btn'))
     await waitFor(() => expect(screen.getByTestId('clear-records')).toBeDefined())
     expect(screen.getByTestId('clear-records').textContent).toBe('清空记录')
+  })
+
+  // 2026-12-01 所有者反馈：「点清空记录，交付物列表还是一样没有清空，没有任何变化」
+  it('「清空记录」清空交付物列表：点后即空，重开浮窗仍不显示旧记录', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [
+        { path: 'D:\\proj-1\\release\\a.zip', mtimeMs: 1_000_000 },
+        { path: 'D:\\proj-1\\release\\b.md', mtimeMs: 1_000_000 }
+      ],
+      sessionWrites: ['D:\\proj-1\\src\\c.ts'],
+      remote: false
+    })
+    render(<App />)
+    act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getAllByTestId('deliverable-row')).toHaveLength(2))
+    expect(screen.getByTestId('session-write-row')).toBeDefined()
+
+    fireEvent.click(screen.getByTestId('clear-records'))
+    expect(api.clearFinishedTransfers).toHaveBeenCalled()
+    expect(screen.queryByTestId('deliverable-row')).toBeNull()
+    expect(screen.queryByTestId('session-write-row')).toBeNull()
+
+    // 重开浮窗：主进程仍返回旧清单，但清理点之前的记录被过滤
+    fireEvent.click(screen.getByTestId('files-btn'))
+    fireEvent.click(screen.getByTestId('files-btn'))
+    await waitFor(() => expect(api.deliverablesGet).toHaveBeenCalledTimes(2))
+    expect(screen.queryByTestId('deliverable-row')).toBeNull()
+    expect(screen.queryByTestId('session-write-row')).toBeNull()
+  })
+
+  it('清空后新生成的文件（mtime 晚于清理点）仍可见', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValueOnce({
+      files: [{ path: 'D:\\proj-1\\release\\old.zip', mtimeMs: 1_000_000 }],
+      sessionWrites: [],
+      remote: false
+    })
+    render(<App />)
+    act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    fireEvent.click(screen.getByTestId('clear-records'))
+    expect(screen.queryByTestId('deliverable-row')).toBeNull()
+
+    vi.mocked(api.deliverablesGet).mockResolvedValueOnce({
+      files: [{ path: 'D:\\proj-1\\release\\new.zip', mtimeMs: Date.now() + 60_000 }],
+      sessionWrites: [],
+      remote: false
+    })
+    fireEvent.click(screen.getByTestId('files-btn'))
+    fireEvent.click(screen.getByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    expect(screen.getByTestId('deliverable-row').textContent).toContain('new.zip')
   })
 
   // 2026-12-01 所有者反馈：未开过下载记录浮窗时，点[下载]也必须看到记录

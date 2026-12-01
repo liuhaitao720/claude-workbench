@@ -27,6 +27,39 @@ const SLOTS: Array<{
   { id: 'fable', labelKey: 'term.model.fable' }
 ]
 
+/**
+ * 2026-12-01 所有者反馈「点清空记录，交付物列表还是一样没有清空」：
+ * 「清空记录」清的是浮层里的**全部**记录——交付清单 + 本次会话写入 + 传输记录。
+ * 清理时间点与当时可见的路径持久化到 localStorage，重开浮窗/重启应用都不再显示旧记录；
+ * 清理之后新写入（mtime 晚于时间点）的文件仍会出现。
+ */
+const FILES_CLEARED_KEY = 'cwb-files-cleared-v1'
+interface ClearedFilesState {
+  at: number
+  paths: string[]
+}
+function readClearedFiles(taskId: string): ClearedFilesState {
+  try {
+    const raw = window.localStorage.getItem(FILES_CLEARED_KEY)
+    const map = (raw === null ? {} : JSON.parse(raw)) as Record<string, ClearedFilesState>
+    const hit = map[taskId]
+    if (hit !== undefined && typeof hit.at === 'number' && Array.isArray(hit.paths)) return hit
+  } catch {
+    /* localStorage 不可用/坏数据——按未清空处理 */
+  }
+  return { at: 0, paths: [] }
+}
+function writeClearedFiles(taskId: string, state: ClearedFilesState): void {
+  try {
+    const raw = window.localStorage.getItem(FILES_CLEARED_KEY)
+    const map = (raw === null ? {} : JSON.parse(raw)) as Record<string, ClearedFilesState>
+    map[taskId] = state
+    window.localStorage.setItem(FILES_CLEARED_KEY, JSON.stringify(map))
+  } catch {
+    /* 静默降级：本次会话内仍由组件 state 生效 */
+  }
+}
+
 export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: boolean }): React.JSX.Element {
   const tr = useI18n()
   const usage = useAppStore((s) => s.usageByTask[task.id])
@@ -192,9 +225,14 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
       </span>
     </div>
   )
-  // 2026-12-01 所有者反馈：代理未维护清单时，会话写入的文件也要可见（与清单去重）
+  // 2026-12-01 所有者反馈：交付清单/会话写入都要被「清空记录」过滤（mtime 晚于清理时间的才可见）
+  const cleared = readClearedFiles(task.id)
+  const visibleFiles = (files?.files ?? []).filter((f) =>
+    f.mtimeMs === undefined ? !cleared.paths.includes(f.path) : f.mtimeMs > cleared.at
+  )
+  // 代理未维护清单时，会话写入的文件也要可见（与清单去重、且同样受清空过滤）
   const swRows = (files?.sessionWrites ?? []).filter(
-    (p) => !(files?.files ?? []).some((f) => f.path === p)
+    (p) => !cleared.paths.includes(p) && !visibleFiles.some((f) => f.path === p)
   )
 
   // 4 档=provider 配置 slotModels 原样加载（缺失的档不渲染）；当前值=会话实测→任务固定→空
@@ -241,16 +279,30 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                 type="button"
                 className="btn small"
                 data-testid="clear-records"
-                onClick={() => void window.cwb.clearFinishedTransfers()}
+                onClick={() => {
+                  // 清空浮层全部记录：交付清单 + 会话写入 + 已结束的传输记录（进行中/排队保留）
+                  const paths = [
+                    ...(files?.files ?? []).map((f) => f.path),
+                    ...(files?.sessionWrites ?? [])
+                  ]
+                  writeClearedFiles(task.id, { at: Date.now(), paths: [...new Set(paths)] })
+                  setFiles((prev) =>
+                    prev === null ? null : { ...prev, files: [], sessionWrites: [] }
+                  )
+                  setXfer((prev) =>
+                    prev.filter((i) => i.status === 'active' || i.status === 'queued')
+                  )
+                  void window.cwb.clearFinishedTransfers()
+                }}
               >
                 {tr('term.clearRecords')}
               </button>
             </div>
             {files === null && <span className="term-files-empty">…</span>}
-            {files !== null && files.files.length === 0 && swRows.length === 0 && (
+            {files !== null && visibleFiles.length === 0 && swRows.length === 0 && (
               <span className="term-files-empty">{tr('term.filesEmpty')}</span>
             )}
-            {files !== null && files.files.map((f) => fileRow(f.path, f.label, 'deliverable-row'))}
+            {visibleFiles.map((f) => fileRow(f.path, f.label, 'deliverable-row'))}
             {swRows.length > 0 && (
               <>
                 <span className="term-files-head" data-testid="session-writes-head">
