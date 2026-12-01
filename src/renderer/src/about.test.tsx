@@ -86,7 +86,7 @@ describe('关于并入设置中心（v1.2.2：侧栏只留 Skills / 设置）', 
 
   it('侧栏显示 v2.1.1 纯文本版本号（不可点）', async () => {
     await renderApp()
-    expect(document.querySelector('.version-text')?.textContent).toContain('v2.3.0')
+    expect(document.querySelector('.version-text')?.textContent).toContain('v2.3.1')
     expect(screen.queryByRole('button', { name: /^v1\./ })).toBeNull()
   })
 
