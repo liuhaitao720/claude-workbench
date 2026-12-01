@@ -236,16 +236,15 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
             {/* 2026-12-01 所有者指令：标题栏右侧「清空记录」——清掉已结束的传输记录（进行中保留） */}
             <div className="term-files-headbar">
               <span className="term-files-head">{tr('term.filesTitle')}</span>
-              {xfer.length > 0 && (
-                <button
-                  type="button"
-                  className="btn small"
-                  data-testid="clear-records"
-                  onClick={() => void window.cwb.clearFinishedTransfers()}
-                >
-                  {tr('term.clearRecords')}
-                </button>
-              )}
+              {/* 2026-12-01 所有者反馈「依然没有清空记录的按钮」：按钮常显，不再依赖当前是否有记录 */}
+              <button
+                type="button"
+                className="btn small"
+                data-testid="clear-records"
+                onClick={() => void window.cwb.clearFinishedTransfers()}
+              >
+                {tr('term.clearRecords')}
+              </button>
             </div>
             {files === null && <span className="term-files-empty">…</span>}
             {files !== null && files.files.length === 0 && swRows.length === 0 && (

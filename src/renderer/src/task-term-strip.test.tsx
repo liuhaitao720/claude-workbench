@@ -290,7 +290,14 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
       api.transfersProgressCallbacks.forEach((cb) => cb([]))
     })
     await waitFor(() => expect(screen.queryByTestId('xfer-row')).toBeNull())
-    expect(screen.queryByTestId('clear-records')).toBeNull()
+  })
+
+  it('「清空记录」按钮常显：无传输记录时也可见（所有者反馈）', async () => {
+    const api = mountLocalTask()
+    vi.mocked(api.deliverablesGet).mockResolvedValue({ files: [], remote: false })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('clear-records')).toBeDefined())
+    expect(screen.getByTestId('clear-records').textContent).toBe('清空记录')
   })
 
   // 2026-12-01 所有者反馈：未开过下载记录浮窗时，点[下载]也必须看到记录
