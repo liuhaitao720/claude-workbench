@@ -65,6 +65,38 @@ export function readUsageSnapshot(file: string): ClaudeUsageSnapshot {
 /** 4.4 内置模型窗口表：现行全系 200k；自由输入模型同按此回退 */
 export const MODEL_WINDOW_TOKENS = 200_000
 
+/**
+ * 会话历史观测到的模型名（2026-12-01 所有者指令：下拉列「探测到的全部模型」的来源之一）：
+ * 尾读逆扫收集 message.model 去重（保最近序），上限 20 个。
+ */
+export function readObservedModels(file: string): string[] {
+  if (!existsSync(file)) return []
+  const size = statSync(file).size
+  if (size <= 0) return []
+  const len = Math.min(size, TAIL_BYTES)
+  const buf = Buffer.alloc(len)
+  const fd = openSync(file, 'r')
+  try {
+    readSync(fd, buf, 0, len, size - len)
+  } finally {
+    closeSync(fd)
+  }
+  const out: string[] = []
+  const lines = buf.toString('utf8').split('\n')
+  for (let i = lines.length - 1; i >= 0 && out.length < 20; i--) {
+    const line = lines[i] ?? ''
+    if (line === '' || !line.includes('"model"')) continue
+    try {
+      const o = JSON.parse(line) as { message?: { model?: string } }
+      const m = o.message?.model
+      if (typeof m === 'string' && m !== '' && !out.includes(m)) out.push(m)
+    } catch {
+      continue
+    }
+  }
+  return out
+}
+
 /** 4.4 内置候选（/model 别名）；自由输入兜底在 UI 层 */
 export const MODEL_ALIASES: ReadonlyArray<{ id: string; labelKey: 'opus' | 'sonnet' | 'haiku' | 'fable' }> = [
   { id: 'opus', labelKey: 'opus' },

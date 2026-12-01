@@ -347,6 +347,14 @@ export interface TaskUsageSnapshot {
   model: string | null
 }
 
+/** 第 2 步 W4+（2026-12-01 所有者指令：下拉列探测到的全部模型） */
+export interface ModelsDetectResult {
+  /** provider 预设/探测 ∪ 会话历史观测（去重保序：provider 在前） */
+  models: string[]
+  /** 档位 → 具体模型（provider slotModels；键可缺） */
+  slots: Partial<Record<'sonnet' | 'opus' | 'fable' | 'haiku', string>>
+}
+
 /** 任务结束审查提示事件（main→renderer；每项目 10 分钟节流一次） */
 export interface ReviewHintEvent {
   projectId: string
@@ -1242,5 +1250,7 @@ export interface CWBApi {
   onTermLocalExit(cb: (e: TermLocalExitEvent) => void): Unsubscribe
   /** 第 2 步 W4：本机任务上下文占用（尾读会话 jsonl；确认单 4.2） */
   taskUsageGet(cwd: string, sessionId: string): Promise<TaskUsageSnapshot>
+  /** 第 2 步 W4+：模型下拉探测结果（2026-12-01 所有者指令） */
+  modelsDetectGet(taskId: string): Promise<ModelsDetectResult>
   reportSmoke(payload: string): void
 }

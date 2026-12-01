@@ -1,23 +1,30 @@
 /**
- * 第 2 步 W4：任务终端上下文条（确认单 3.1 任务面 + 4.1–4.4）。
- * 左 = 任务 cwd；右 = 模型 ▾（切换：/model 注入主路线 4.1；每行 ⟳ = --resume 重启兜底路线）
- * + 占用条（百分比 + token 文字常驻，80% 变 warn 色但文字不变义，4.3）。
- * 远程任务占用显示「—」（4.2：随第 3 步 cwb-server 发版上车）。
+ * 第 2 步 W4：任务终端上下文条（确认单 3.1 任务面 + 4.1–4.4；v2.4 改写：2026-12-01 所有者指令）。
+ * 左 = 任务 cwd；右 = 模型 ▾ + 占用条（百分比 + token 文字常驻，80% 变 warn 色但文字不变义，4.3）。
+ * 模型浮层（4.4 v2.4）：档位四行**带具体模型名**（provider slotModels 优先，缺省内置表）；
+ * 「探测到的模型」下拉（provider 预设/探测 ∪ 会话历史观测，ModelsDetectGet）取代自由输入；
+ * 每档/下拉值双路线：点击=/model 注入热切换（4.1 主），行内 ⟳=--resume 重启兜底。
+ * 远程任务占用显「—」（4.2 随第 3 步发版），模型切换对远程任务不经此条（远程 TUI 自行 /model）。
  */
 import { useEffect, useState } from 'react'
-import type { TaskRecord } from '../../../shared/types'
+import type { ModelsDetectResult, TaskRecord } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
 import { Icon } from './icons'
 
-/** 4.4 内置模型窗口表：现行全系 200k；自由输入模型同按此回退 */
+/** 4.4 内置模型窗口表：现行全系 200k */
 const MODEL_WINDOW = 200_000
 
-const MODELS: Array<{
-  id: string
-  labelKey: 'term.model.opus' | 'term.model.sonnet' | 'term.model.haiku' | 'term.model.fable'
-}> = [
+/** 内置档位模型名（官方 CLI 无 provider 时的显示与注入值；与 Claude 5 系模型 ID 对齐） */
+const BUILTIN_SLOT_MODELS: Record<'opus' | 'sonnet' | 'haiku' | 'fable', string> = {
+  opus: 'claude-opus-5-5',
+  sonnet: 'claude-sonnet-5-5',
+  haiku: 'claude-haiku-5-5',
+  fable: 'claude-fable-5-2'
+}
+
+const SLOTS: Array<{ id: keyof typeof BUILTIN_SLOT_MODELS; labelKey: 'term.model.opus' | 'term.model.sonnet' | 'term.model.haiku' | 'term.model.fable' }> = [
   { id: 'opus', labelKey: 'term.model.opus' },
   { id: 'sonnet', labelKey: 'term.model.sonnet' },
   { id: 'haiku', labelKey: 'term.model.haiku' },
@@ -31,7 +38,8 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const inject = useAppStore((s) => s.switchTaskModelInject)
   const restart = useAppStore((s) => s.switchTaskModelRestart)
   const [open, setOpen] = useState(false)
-  const [free, setFree] = useState('')
+  const [detect, setDetect] = useState<ModelsDetectResult | null>(null)
+  const [sel, setSel] = useState('')
 
   // 4.2：本机任务前台 2s 轮询；远程不轮询（显示「—」）
   useEffect(() => {
@@ -46,9 +54,25 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     return pushEscape(() => setOpen(false))
   }, [open])
 
+  // 浮层开时拉探测结果（provider 预设/探测 ∪ 会话观测 + 档位映射）
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    void window.cwb.modelsDetectGet(task.id).then((r) => {
+      if (alive) {
+        setDetect(r)
+        setSel((cur) => (cur === '' ? (r.models[0] ?? '') : cur))
+      }
+    })
+    return () => {
+      alive = false
+    }
+  }, [open, task.id])
+
   const tokens = usage?.tokens ?? null
   const pct = tokens === null ? null : Math.min(100, Math.round((tokens / MODEL_WINDOW) * 100))
   const modelLabel = usage?.model ?? task.model ?? tr('term.modelButton')
+  const slotName = (id: keyof typeof BUILTIN_SLOT_MODELS): string => detect?.slots[id] ?? BUILTIN_SLOT_MODELS[id]
 
   return (
     <div className="ctxbar" data-testid="task-ctxbar">
@@ -72,18 +96,23 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
         </button>
         {open && (
           <div className="term-model-pop" role="menu" aria-label={tr('term.modelTitle')}>
-            {MODELS.map((m) => (
+            {SLOTS.map((m) => (
               <div key={m.id} className="term-model-row">
                 <button
                   type="button"
                   role="menuitem"
                   className="ctx-menu-item"
+                  data-testid={`model-slot-${m.id}`}
                   onClick={() => {
-                    inject(task.id, m.id)
+                    inject(task.id, slotName(m.id))
                     setOpen(false)
                   }}
                 >
                   {tr(m.labelKey)}
+                  {/* 2026-12-01 所有者指令：档位后带模型名 */}
+                  <span className="mono" style={{ marginLeft: 'auto', color: 'var(--text-4)', fontSize: 11 }}>
+                    {slotName(m.id)}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -91,7 +120,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                   title={tr('term.modelRestart')}
                   aria-label={tr('term.modelRestart')}
                   onClick={() => {
-                    void restart(task.id, m.id)
+                    void restart(task.id, slotName(m.id))
                     setOpen(false)
                   }}
                 >
@@ -100,39 +129,50 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
               </div>
             ))}
             <div className="ctx-sep" />
-            <div style={{ display: 'flex', gap: 6, padding: '4px 8px' }}>
-              <input
-                className="git-dialog-input"
-                value={free}
-                placeholder={tr('term.modelFree')}
-                aria-label={tr('term.modelFree')}
-                onChange={(e) => setFree(e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn small"
-                disabled={free.trim() === ''}
-                onClick={() => {
-                  inject(task.id, free.trim())
-                  setFree('')
-                  setOpen(false)
-                }}
-              >
-                {tr('term.modelButton')}
-              </button>
-              <button
-                type="button"
-                className="btn small"
-                disabled={free.trim() === ''}
-                title={tr('term.modelRestart')}
-                onClick={() => {
-                  void restart(task.id, free.trim())
-                  setFree('')
-                  setOpen(false)
-                }}
-              >
-                <Icon name="refresh" size={12} />
-              </button>
+            <div className="term-model-detect" data-testid="model-detect">
+              <span className="term-model-detect-label">{tr('term.modelDetected')}</span>
+              {detect !== null && detect.models.length > 0 ? (
+                <div style={{ display: 'flex', gap: 6, padding: '4px 8px' }}>
+                  <select
+                    className="git-dialog-input"
+                    data-testid="model-select"
+                    value={sel}
+                    aria-label={tr('term.modelDetected')}
+                    onChange={(e) => setSel(e.target.value)}
+                  >
+                    {detect.models.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={sel === ''}
+                    onClick={() => {
+                      inject(task.id, sel)
+                      setOpen(false)
+                    }}
+                  >
+                    {tr('term.modelButton')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={sel === ''}
+                    title={tr('term.modelRestart')}
+                    onClick={() => {
+                      void restart(task.id, sel)
+                      setOpen(false)
+                    }}
+                  >
+                    <Icon name="refresh" size={12} />
+                  </button>
+                </div>
+              ) : (
+                <span className="term-model-detect-empty">{tr('term.modelNone')}</span>
+              )}
             </div>
           </div>
         )}

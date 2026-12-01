@@ -32,6 +32,7 @@ import type {
   TermLocalDataEvent,
   TermLocalExitEvent,
   TaskUsageSnapshot,
+  ModelsDetectResult,
   SshDataEvent,
   SkillInfo,
   SkillMarketEntry,
@@ -428,6 +429,8 @@ const api: CWBApi = {
   // ── 第 2 步 W4 上下文占用（确认单 4.2）─────────────────────────────
   taskUsageGet: (cwd, sessionId) =>
     ipcRenderer.invoke(IpcChannels.TaskUsageGet, cwd, sessionId) as Promise<TaskUsageSnapshot>,
+  modelsDetectGet: (taskId) =>
+    ipcRenderer.invoke(IpcChannels.ModelsDetectGet, taskId) as Promise<ModelsDetectResult>,
   reportSmoke: (payload) => {
     void ipcRenderer.send(IpcChannels.SmokeReport, payload)
   }

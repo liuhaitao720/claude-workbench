@@ -3578,3 +3578,9 @@ button {
 .occ i{display:block;height:100%;background:var(--accent)}
 .occ.hot i{background:var(--dot-busy)}
 .occ-text{flex:none;font:11px var(--mono);color:var(--text-2)}
+
+/* ── 第 2 步 W4+（2026-12-01）：模型浮层探测下拉区 ── */
+.term-model-detect{display:flex;flex-direction:column;gap:2px;padding:4px 8px 6px}
+.term-model-detect-label{color:var(--text-4);font-size:11px}
+.term-model-detect-empty{color:var(--text-4);font-size:11px;padding:2px 8px 4px}
+.term-model-detect select{flex:1;min-width:0;background:var(--bg-input);color:var(--text-1);border:1px solid var(--border-3);border-radius:6px;padding:3px 6px;font:12px var(--mono)}

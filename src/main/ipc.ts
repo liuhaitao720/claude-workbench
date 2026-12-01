@@ -93,7 +93,7 @@ import { createLocalProxy, type LocalProxyHandle } from './local-proxy'
 import { mainLanguage, setMainLanguage } from './language'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
 import { TermLocalManager, type TermLocalSession } from './term-local'
-import { readUsageSnapshot, sessionFileFor } from './claude-usage'
+import { readUsageSnapshot, readObservedModels, sessionFileFor } from './claude-usage'
 import type { PtyBackend } from './pty-backend'
 import { RemotePtyHub } from './remote-pty'
 import {
@@ -2352,6 +2352,17 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       return { tokens: null, model: null }
     }
     return readUsageSnapshot(sessionFileFor(cwd, sessionId))
+  })
+
+  // ── 第 2 步 W4+（2026-12-01 所有者指令）：模型下拉探测 = provider 预设/探测 ∪ 会话观测 + 档位映射 ──
+  ipcMain.handle(IpcChannels.ModelsDetectGet, (_e, taskId: unknown) => {
+    if (typeof taskId !== 'string') return { models: [], slots: {} }
+    const task = ctx.tasks.list().find((t) => t.id === taskId)
+    if (task === undefined) return { models: [], slots: {} }
+    const provider = ctx.providers.state().providers.find((p) => p.id === task.providerId)
+    const observed = task.sessionId === '' ? [] : readObservedModels(sessionFileFor(task.cwd, task.sessionId))
+    const models = [...new Set([...(provider?.models ?? []), ...observed])]
+    return { models, slots: provider?.slotModels ?? {} }
   })
 
   // v0.9 S13 会话导入（addProject 已自动调用；此为项目菜单手动触发/重扫入口）

@@ -1,4 +1,6 @@
 import { spawn as ptySpawn, type IPty } from 'node-pty'
+import { existsSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import type { PtyDataEvent } from '../shared/types'
 import type { PtyBackend } from './pty-backend'
 import {
@@ -199,6 +201,16 @@ export class PtyManager implements PtyBackend {
     providerEnv?: Record<string, string>
   ): Promise<void> {
     const claudeCmd = probeClaudeCommandOverride ?? (await resolveClaudeCommand())
+    // 2026-12-01 所有者验收（无 claude CLI 开旧任务黑屏）：posix 上 node-pty 对不存在二进制
+    // 不同步抛错（子进程内部失败、终端零字节）——spawn 前置存在性检查合成降级。
+    // win 走 cmd.exe /c 包装、cmd 自身报错文本即降级，不查。
+    if (probeClaudeCommandOverride === null && claudeCmd === 'claude' && !IS_WIN) {
+      const hits = await listClaudeCandidates().catch(() => [])
+      if (hits.length === 0) {
+        this.synthSpawnFail(taskId, 'claude CLI 未安装（where/which 无命中）/ not installed')
+        return
+      }
+    }
     if (IS_WIN) {
       this.spawn(taskId, 'cmd.exe', ['/c', claudeCmd, ...claudeArgs], cwd, providerEnv)
       return
@@ -216,19 +228,41 @@ export class PtyManager implements PtyBackend {
   ): void {
     if (this.ptys.has(taskId)) throw new Error(`PTY already running for task ${taskId}`)
     const size = this.lastSize.get(taskId) ?? { cols: 80, rows: 24 }
-    const pty = ptySpawn(file, args, {
-      name: 'xterm-256color',
-      cols: size.cols,
-      rows: size.rows,
-      cwd,
-      env: buildClaudeEnv(providerEnv)
-    })
+    let pty: IPty
+    if (isAbsolute(file) && !existsSync(file)) {
+      this.synthSpawnFail(taskId, `ENOENT: ${file}`)
+      return
+    }
+    try {
+      pty = ptySpawn(file, args, {
+        name: 'xterm-256color',
+        cols: size.cols,
+        rows: size.rows,
+        cwd,
+        env: buildClaudeEnv(providerEnv)
+      })
+    } catch (err) {
+      this.synthSpawnFail(taskId, err instanceof Error ? err.message : String(err))
+      return
+    }
     this.ptys.set(taskId, pty)
     pty.onData((data) => this.callbacks.onData({ taskId, data }))
     pty.onExit((event) => {
       this.ptys.delete(taskId)
       this.callbacks.onExit(taskId, event.exitCode)
     })
+  }
+
+  /**
+   * 2026-12-01（所有者验收）：spawn 不可能时的契约内优雅降级——合成错误字节流（终端可见可读）
+   * + onExit(127) 走既有终态链路（任务置退出、可恢复），不再黑屏悬 running。
+   */
+  private synthSpawnFail(taskId: string, reason: string): void {
+    const text =
+      `\r\n[cwb] spawn 失败 / spawn failed: ${reason}\r\n` +
+      `[cwb] claude CLI 未安装或未解析时：设置中心可安装（官方 install.sh）；任务置退出，安装后可恢复。\r\n`
+    this.callbacks.onData({ taskId, data: text })
+    this.callbacks.onExit(taskId, 127)
   }
 
   write(taskId: string, data: string): void {
