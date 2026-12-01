@@ -57,3 +57,10 @@ export function parseDeliverables(
   }
   return out
 }
+/**
+ * 2026-12-01 所有者指令：文件浮窗记录按时间倒序（最新生成在最上）。
+ * mtime 未知（0）保持相对原序、排在已知项之后（稳定排序保证原序不被打乱）。
+ */
+export function sortByMtimeDesc<T>(items: T[], mtimeOf: (t: T) => number): T[] {
+  return [...items].sort((a, b) => mtimeOf(b) - mtimeOf(a))
+}

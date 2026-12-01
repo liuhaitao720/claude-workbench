@@ -370,6 +370,8 @@ export interface DeliverableItem {
   /** 绝对路径（相对条目已按任务 cwd 解析） */
   path: string
   label?: string
+  /** 2026-12-01 所有者指令：文件生成时间（浮窗按此倒序）；读取失败=未知 */
+  mtimeMs?: number
 }
 
 export interface DeliverablesResult {

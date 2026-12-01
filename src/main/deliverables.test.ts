@@ -1,6 +1,6 @@
 // 2026-12-01 所有者指令：交付清单解析（main 纯函数单测）
 import { describe, expect, it } from 'vitest'
-import { parseDeliverables } from './deliverables'
+import { parseDeliverables, sortByMtimeDesc } from './deliverables'
 
 describe('交付清单解析（.cwb/deliverables.json，宽容格式）', () => {
   it('字符串数组 + 相对/绝对混合：相对按任务 cwd 解析', () => {
@@ -30,5 +30,17 @@ describe('交付清单解析（.cwb/deliverables.json，宽容格式）', () => 
     expect(parseDeliverables('not-json{{', '/p')).toEqual([])
     expect(parseDeliverables(JSON.stringify({ x: 1 }), '/p')).toEqual([])
     expect(parseDeliverables(JSON.stringify([{ label: 'x' }, 42, null]), '/p')).toEqual([])
+  })
+})
+// 2026-12-01 所有者指令：浮窗记录按时间倒序（最新生成在最上）
+describe('sortByMtimeDesc', () => {
+  it('mtime 倒序；未知（0）排最后；等值保持原序', () => {
+    const items = [
+      { id: 'a', m: 5 },
+      { id: 'b', m: 0 },
+      { id: 'c', m: 9 },
+      { id: 'd', m: 5 }
+    ]
+    expect(sortByMtimeDesc(items, (x) => x.m).map((x) => x.id)).toEqual(['c', 'a', 'd', 'b'])
   })
 })

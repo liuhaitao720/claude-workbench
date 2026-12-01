@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { EVENT_CHANNELS, IpcChannels } from '../shared/ipc-channels'
 import { translate } from '../shared/i18n'
 import type {
@@ -94,7 +94,7 @@ import { mainLanguage, setMainLanguage } from './language'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
 import { TermLocalManager, type TermLocalSession } from './term-local'
 import { readUsageSnapshot, readObservedModels, sessionFileFor, readWrittenFiles } from './claude-usage'
-import { parseDeliverables } from './deliverables'
+import { parseDeliverables, sortByMtimeDesc } from './deliverables'
 import type { PtyBackend } from './pty-backend'
 import { RemotePtyHub } from './remote-pty'
 import {
@@ -2465,6 +2465,24 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       return []
     }
   }
+  /** 远程 mtime（一次 exec 批量 stat；失败=空表，排序降级为原序） */
+  async function remoteMtimeMap(cid: string, paths: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>()
+    if (paths.length === 0) return out
+    try {
+      const r = await ctx.connection.exec(cid, `stat -c '%Y\\t%n' ${paths.map(posixQuote).join(' ')}`)
+      for (const line of r.stdout.split('\n')) {
+        const tab = line.indexOf('\t')
+        if (tab <= 0) continue
+        const sec = Number(line.slice(0, tab))
+        const p = line.slice(tab + 1)
+        if (p !== '' && Number.isFinite(sec)) out.set(p, sec * 1000)
+      }
+    } catch {
+      // 排序降级：保持原有顺序
+    }
+    return out
+  }
   ipcMain.handle(IpcChannels.DeliverablesGet, async (_e, taskId: unknown) => {
     if (typeof taskId !== 'string') return { files: [], sessionWrites: [] }
     const task = ctx.tasks.list().find((t) => t.id === taskId)
@@ -2473,26 +2491,48 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     const manifestPath = `${task.cwd}/.cwb/deliverables.json`
     try {
       if (cid === undefined) {
-        const files = existsSync(manifestPath)
-          ? parseDeliverables(readFileSync(manifestPath, 'utf8'), task.cwd).filter((f) => existsSync(f.path))
-          : []
-        const sessionWrites =
+        const mtimeOf = (p: string): number => {
+          try {
+            return statSync(p).mtimeMs
+          } catch {
+            return 0
+          }
+        }
+        const files = sortByMtimeDesc(
+          (existsSync(manifestPath)
+            ? parseDeliverables(readFileSync(manifestPath, 'utf8'), task.cwd).filter((f) => existsSync(f.path))
+            : []
+          ).map((f) => ({ ...f, mtimeMs: mtimeOf(f.path) })),
+          (f) => f.mtimeMs
+        )
+        const written =
           task.sessionId === ''
             ? []
             : readWrittenFiles(sessionFileFor(task.cwd, task.sessionId))
                 .map((p) => (isAbsolute(p) ? p : join(task.cwd, p)))
                 .filter((p) => existsSync(p))
+        // 2026-12-01 所有者指令：记录按时间倒序（最新生成在最上）
+        const sessionWrites = sortByMtimeDesc(written, mtimeOf)
         return { files, sessionWrites }
       }
-      const sessionWrites =
+      const sessionWritesRaw =
         task.sessionId === '' ? [] : await readRemoteWrittenFiles(cid, task.cwd, task.sessionId)
       const sftp = await ctx.connection.sftp(cid)
       const st = await sftp.statFile!(manifestPath)
-      if (!st.exists || st.isDir || st.size > 256 * 1024)
-        return { files: [], remote: true, sessionWrites }
-      const buf = await sftp.readRange!(manifestPath, 0, st.size)
-      // 远程=POSIX 解析（Windows 宿主不得用 node:path 拼 VM 路径；2026-12-01 修复）
-      return { files: parseDeliverables(buf.toString('utf8'), task.cwd, 'posix'), remote: true, sessionWrites }
+      let parsed: Array<{ path: string; label?: string }> = []
+      if (st.exists && !st.isDir && st.size <= 256 * 1024) {
+        const buf = await sftp.readRange!(manifestPath, 0, st.size)
+        // 远程=POSIX 解析（Windows 宿主不得用 node:path 拼 VM 路径；2026-12-01 修复）
+        parsed = parseDeliverables(buf.toString('utf8'), task.cwd, 'posix')
+      }
+      const mtimes = await remoteMtimeMap(cid, [...parsed.map((f) => f.path), ...sessionWritesRaw])
+      const files = sortByMtimeDesc(
+        parsed.map((f) => ({ ...f, mtimeMs: mtimes.get(f.path) ?? 0 })),
+        (f) => f.mtimeMs
+      )
+      // 2026-12-01 所有者指令：记录按时间倒序（最新生成在最上）
+      const sessionWrites = sortByMtimeDesc(sessionWritesRaw, (p) => mtimes.get(p) ?? 0)
+      return { files, remote: true, sessionWrites }
     } catch {
       return { files: [], remote: cid !== undefined }
     }

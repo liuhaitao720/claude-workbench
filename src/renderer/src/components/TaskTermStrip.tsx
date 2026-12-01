@@ -7,7 +7,7 @@
  * 模型配置与任务同侧：远程任务由 main 读 VM 侧 providers.json 并以 VM 视角探测（ModelsDetectGet）。
  */
 import { useEffect, useState } from 'react'
-import type { DeliverablesResult, ModelsDetectResult, TaskRecord } from '../../../shared/types'
+import type { DeliverablesResult, ModelsDetectResult, TaskRecord, TransferItem } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
@@ -39,6 +39,8 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const [files, setFiles] = useState<DeliverablesResult | null>(null)
   const [sel, setSel] = useState('')
   const [copiedAt, setCopiedAt] = useState(0)
+  // 2026-12-01 所有者指令：浮层内嵌传输进度/结果（任务 tab 未挂文件面板时也能看到）
+  const [xfer, setXfer] = useState<TransferItem[]>([])
   const taskCid = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
 
   // 4.2：本机任务前台 2s 轮询；远程不轮询（显示「—」——jsonl 在 VM 侧，随第 3 步发版）
@@ -86,6 +88,20 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     return pushEscape(() => setFilesOpen(false))
   }, [filesOpen])
 
+  // 2026-12-01 所有者反馈：点击下载后浮层内直接显示该连接的传输进度与结果
+  useEffect(() => {
+    if (!filesOpen) return
+    let alive = true
+    void window.cwb.listTransfers().then((r) => {
+      if (alive) setXfer(r)
+    })
+    const off = window.cwb.onTransfersProgress((items) => setXfer(items))
+    return () => {
+      alive = false
+      off()
+    }
+  }, [filesOpen])
+
   const tokens = usage?.tokens ?? null
   const pct = tokens === null ? null : Math.min(100, Math.round((tokens / MODEL_WINDOW) * 100))
   /** 路径辅助（posix/win 双分隔符） */
@@ -112,8 +128,9 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   /** 交付/会话写入共用行（本机开文件/开目录；远程定位/下载/复制路径） */
   const fileRow = (path: string, label: string | undefined, testId: string): React.JSX.Element => (
     <div key={path} className="term-files-row" data-testid={testId}>
+      {/* 2026-12-01 所有者指令：首列仅显文件名（不看长路径），悬停 title 显完整路径 */}
       <span className="term-files-path mono" title={path}>
-        {label !== undefined ? `${label} · ${path}` : path}
+        {label !== undefined ? `${label} · ${baseOf(path)}` : baseOf(path)}
       </span>
       <span className="term-files-acts">
         {files?.remote === true ? (
@@ -201,6 +218,47 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                   {tr('term.sessionWrites')}
                 </span>
                 {swRows.map((p) => fileRow(p, undefined, 'session-write-row'))}
+              </>
+            )}
+            {/* 2026-12-01 所有者指令：下载/上传进度与结果直接显示在文件浮窗下方 */}
+            {xfer.length > 0 && (
+              <>
+                <span className="term-files-head" data-testid="xfer-head">
+                  {tr('files.xferBtn')}
+                </span>
+                {[...xfer]
+                  .slice(-5)
+                  .reverse()
+                  .map((i) => {
+                    const p = i.totalBytes > 0 ? Math.round((i.transferredBytes / i.totalBytes) * 100) : 0
+                    return (
+                      <div key={i.id} className="term-files-row" data-testid="xfer-row">
+                        <span className="term-files-path mono" title={i.name}>
+                          {i.direction === 'upload' ? '⬆' : '⬇'} {i.name}
+                        </span>
+                        <span className="term-files-acts">
+                          {i.status === 'active' || i.status === 'queued' ? (
+                            <>
+                              <span className="occ" aria-hidden="true">
+                                <i style={{ width: `${p}%` }} />
+                              </span>
+                              <span className="xfer-st">
+                                {i.status === 'queued' ? tr('files.xferQueued') : `${p}%`}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="xfer-st" data-status={i.status}>
+                              {i.status === 'done'
+                                ? tr('files.xferDone')
+                                : i.status === 'canceled'
+                                  ? tr('files.xferCanceled')
+                                  : (i.error ?? tr('files.xferError'))}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    )
+                  })}
               </>
             )}
             {files?.remote !== true && (

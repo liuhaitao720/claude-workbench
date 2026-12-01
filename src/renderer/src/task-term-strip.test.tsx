@@ -191,7 +191,12 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     })
     fireEvent.click(await screen.findByTestId('files-btn'))
     await waitFor(() => expect(screen.getByTestId('session-writes-head')).toBeDefined())
-    expect(screen.getByTestId('session-write-row').textContent).toContain('accesscode-seed-flow-zh.html')
+    // 2026-12-01 所有者反馈：首列仅显文件名，完整路径走 title
+    const row = screen.getByTestId('session-write-row')
+    expect(row.querySelector('.term-files-path')?.textContent).toBe('accesscode-seed-flow-zh.html')
+    expect(row.querySelector('.term-files-path')?.getAttribute('title')).toBe(
+      'D:\\proj-1\\docs\\design\\accesscode-seed-flow-zh.html'
+    )
     fireEvent.click(screen.getByRole('button', { name: '打开' }))
     expect(api.openLocalPath).toHaveBeenCalledWith(
       'D:\\proj-1\\docs\\design\\accesscode-seed-flow-zh.html'
@@ -232,6 +237,43 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     expect(await screen.findByTestId('copied-hint')).toBeDefined()
     expect(screen.getByTestId('copied-hint').textContent).toBe('已复制')
     await waitFor(() => expect(screen.queryByTestId('copied-hint')).toBeNull(), { timeout: 4000 })
+  })
+
+  // 2026-12-01 所有者反馈：点下载后进度/结果直接显示在文件浮层下方
+  it('下载进度与结果：浮层内显示传输行（进行中 %、完成后「完成」）', async () => {
+    const api = installCwbMock({
+      projects: [pRemote],
+      tasks: [makeTask({ id: 'tr', projectId: 'pr', name: '远', status: 'running' })],
+      connections: [conn1]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: '/home/dev/app/release/a.zip' }],
+      remote: true
+    })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 'tr', openTaskIds: ['tr'] })
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    fireEvent.click(screen.getByRole('button', { name: '下载' }))
+    act(() => {
+      api.transfersProgressCallbacks.forEach((cb) =>
+        cb([
+          { id: 't1', direction: 'download', name: 'a.zip', status: 'active', transferredBytes: 50, totalBytes: 100 }
+        ])
+      )
+    })
+    await waitFor(() => expect(screen.getByTestId('xfer-row')).toBeDefined())
+    expect(screen.getByTestId('xfer-row').textContent).toContain('50%')
+    act(() => {
+      api.transfersProgressCallbacks.forEach((cb) =>
+        cb([
+          { id: 't1', direction: 'download', name: 'a.zip', status: 'done', transferredBytes: 100, totalBytes: 100 }
+        ])
+      )
+    })
+    await waitFor(() => expect(screen.getByTestId('xfer-row').textContent).toContain('完成'))
   })
 })
 
