@@ -73,6 +73,13 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const pct = tokens === null ? null : Math.min(100, Math.round((tokens / MODEL_WINDOW) * 100))
   const modelLabel = usage?.model ?? task.model ?? tr('term.modelButton')
   const slotName = (id: keyof typeof BUILTIN_SLOT_MODELS): string => detect?.slots[id] ?? BUILTIN_SLOT_MODELS[id]
+  // 2026-12-01 验收（owner：四档须显 provider 配置的模型名，而非 CLI 默认档位名）：
+  // provider 生效且未配 slotModels 时——行=provider 模型清单（注入/重启双按钮）；无 provider 才回内置档位
+  const providerMode =
+    detect !== null &&
+    detect.hasProvider === true &&
+    detect.models.length > 0 &&
+    SLOTS.every((x) => detect.slots[x.id] === undefined)
 
   return (
     <div className="ctxbar" data-testid="task-ctxbar">
@@ -96,7 +103,42 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
         </button>
         {open && (
           <div className="term-model-pop" role="menu" aria-label={tr('term.modelTitle')}>
-            {SLOTS.map((m) => (
+            {providerMode && detect !== null ? (
+              <div className="term-model-rows" data-testid="model-provider-rows">
+                <span className="term-model-detect-label">
+                  {tr('term.modelDetected')}
+                  {detect.providerName !== undefined ? ` · ${detect.providerName}` : ''}
+                </span>
+                {detect.models.map((m) => (
+                  <div key={m} className="term-model-row">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ctx-menu-item mono"
+                      onClick={() => {
+                        inject(task.id, m)
+                        setOpen(false)
+                      }}
+                    >
+                      {m}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      title={tr('term.modelRestart')}
+                      aria-label={tr('term.modelRestart')}
+                      onClick={() => {
+                        void restart(task.id, m)
+                        setOpen(false)
+                      }}
+                    >
+                      <Icon name="refresh" size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+            SLOTS.map((m) => (
               <div key={m.id} className="term-model-row">
                 <button
                   type="button"
@@ -127,7 +169,9 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                   <Icon name="refresh" size={12} />
                 </button>
               </div>
-            ))}
+            )))}
+            {!providerMode && (
+            <>
             <div className="ctx-sep" />
             <div className="term-model-detect" data-testid="model-detect">
               <span className="term-model-detect-label">{tr('term.modelDetected')}</span>
@@ -174,6 +218,8 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                 <span className="term-model-detect-empty">{tr('term.modelNone')}</span>
               )}
             </div>
+            </>
+            )}
           </div>
         )}
       </span>

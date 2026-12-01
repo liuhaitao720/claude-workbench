@@ -3588,3 +3588,6 @@ button {
 /* ── 2026-12-01 所有者指令：跟随目录迁远程文件面板标题栏 ── */
 .files-follow{margin-left:auto;min-width:0;display:inline-flex;align-items:center;gap:6px}
 .files-follow-path{flex:0 1 auto;min-width:0;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-3);font-size:11px}
+
+/* 2026-12-01 验收：provider 模型行（无档位映射时行=provider 模型名，可滚动） */
+.term-model-rows{display:flex;flex-direction:column;max-height:320px;overflow:auto}

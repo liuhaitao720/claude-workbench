@@ -118,4 +118,26 @@ describe('第 2 步 W4 模型与上下文容量（确认单 4.1–4.4）', () =>
       await waitFor(() => expect(screen.getByTestId(`model-slot-${slot}`).textContent).toContain('pinned-x'))
     }
   })
+
+  it('provider 生效且无档位映射：行=provider 模型名而非 CLI 默认档位（2026-12-01 验收）', async () => {
+    const api = installCwbMock({ projects: [pLocal], tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })] })
+    vi.mocked(api.modelsDetectGet).mockResolvedValue({
+      models: ['gateway-model-a', 'gateway-model-b'],
+      slots: {},
+      hasProvider: true,
+      providerName: '网关'
+    })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] })
+    })
+    fireEvent.click(await screen.findByTestId('model-btn'))
+    const rows = await screen.findByTestId('model-provider-rows')
+    expect(rows.textContent).toContain('gateway-model-a')
+    expect(rows.textContent).toContain('gateway-model-b')
+    expect(rows.textContent).toContain('网关')
+    expect(screen.queryByTestId('model-slot-opus')).toBeNull() // 不再显示 CLI 默认档位
+    fireEvent.click(screen.getByRole('menuitem', { name: 'gateway-model-a' }))
+    expect(api.ptyWrite).toHaveBeenCalledWith('t1', '/model gateway-model-a\r')
+  })
 })

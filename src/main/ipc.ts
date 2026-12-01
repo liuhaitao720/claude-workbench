@@ -2374,10 +2374,22 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   // ∪ 会话观测 ∪ 缺省/固定模型。
   const modelsProbeCache = new Map<string, { models: string[]; at: number }>()
   ipcMain.handle(IpcChannels.ModelsDetectGet, async (_e, taskId: unknown) => {
-    if (typeof taskId !== 'string') return { models: [], slots: {} }
+    if (typeof taskId !== 'string') return { models: [], slots: {}, hasProvider: false }
     const task = ctx.tasks.list().find((t) => t.id === taskId)
-    if (task === undefined) return { models: [], slots: {} }
-    const registry = ctx.providers.state()
+    if (task === undefined) return { models: [], slots: {}, hasProvider: false }
+    // 2026-12-01 验收澄清（owner）：模型配置与任务同侧——远程任务读 VM 侧 providers.json 且
+    // VM 视角探测（与 resolveRemoteProviderEnv 同源）；本机任务读本机注册表（回退链一致）。
+    const remoteCid = ctx.projects.get(task.projectId)?.connectionId
+    let registry: ProviderRegistryState
+    if (remoteCid !== undefined) {
+      try {
+        registry = await readRemoteProviders(ctx.connection, remoteCid)
+      } catch {
+        registry = { providers: [] }
+      }
+    } else {
+      registry = ctx.providers.state()
+    }
     const provider =
       (task.providerId !== undefined && task.providerId !== ''
         ? registry.providers.find((p) => p.id === task.providerId)
@@ -2385,17 +2397,24 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       (registry.defaultProviderId !== undefined
         ? registry.providers.find((p) => p.id === registry.defaultProviderId)
         : undefined)
-    const observed = task.sessionId === '' ? [] : readObservedModels(sessionFileFor(task.cwd, task.sessionId))
+    const observed =
+      remoteCid !== undefined || task.sessionId === ''
+        ? []
+        : readObservedModels(sessionFileFor(task.cwd, task.sessionId))
     let probed: string[] = []
     if (provider !== undefined && provider.models.length === 0) {
-      const cached = modelsProbeCache.get(provider.id)
+      const cacheKey = `${remoteCid ?? 'local'}:${provider.id}`
+      const cached = modelsProbeCache.get(cacheKey)
       if (cached !== undefined && Date.now() - cached.at < 10 * 60_000) {
         probed = cached.models
       } else {
         try {
-          const r = await ctx.probeProviderModels(provider.id)
+          const r =
+            remoteCid !== undefined
+              ? await probeRemoteModels(ctx.connection, remoteCid, provider)
+              : await ctx.probeProviderModels(provider.id)
           probed = r.ok === true ? (r.models ?? []) : []
-          modelsProbeCache.set(provider.id, { models: probed, at: Date.now() })
+          modelsProbeCache.set(cacheKey, { models: probed, at: Date.now() })
         } catch {
           probed = []
         }
@@ -2415,7 +2434,13 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         ...(task.model !== undefined && task.model !== '' ? [task.model] : [])
       ])
     ]
-    return { models, slots }
+    return {
+      models,
+      slots,
+      hasProvider: provider !== undefined,
+      providerName: provider?.name,
+      remote: remoteCid !== undefined
+    }
   })
 
   // v0.9 S13 会话导入（addProject 已自动调用；此为项目菜单手动触发/重扫入口）

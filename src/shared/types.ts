@@ -357,6 +357,12 @@ export interface ModelsDetectResult {
   models: string[]
   /** 档位 → 具体模型（provider slotModels；键可缺） */
   slots: Partial<Record<'sonnet' | 'opus' | 'fable' | 'haiku', string>>
+  /** 2026-12-01 验收：是否解析到 provider（owner 反馈「四档显示 CLI 默认名而非 provider 配置」） */
+  hasProvider?: boolean
+  /** 生效 provider 显示名（浮层标题用） */
+  providerName?: string
+  /** 配置取自任务同侧的远程 VM（2026-12-01 澄清） */
+  remote?: boolean
 }
 
 /** 任务结束审查提示事件（main→renderer；每项目 10 分钟节流一次） */
