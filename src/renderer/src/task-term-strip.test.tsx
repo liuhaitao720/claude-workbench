@@ -250,6 +250,15 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
       files: [{ path: '/home/dev/app/release/a.zip' }],
       remote: true
     })
+    // 落单返回与后续进度事件同 id（去重后只一行）
+    vi.mocked(api.downloadRemoteFile).mockResolvedValue({
+      id: 't1',
+      direction: 'download',
+      name: 'a.zip',
+      status: 'queued',
+      transferredBytes: 0,
+      totalBytes: 100
+    })
     render(<App />)
     act(() => {
       useAppStore.setState({ activeTaskId: 'tr', openTaskIds: ['tr'] })
@@ -274,6 +283,65 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
       )
     })
     await waitFor(() => expect(screen.getByTestId('xfer-row').textContent).toContain('完成'))
+    // 2026-12-01 所有者指令：标题栏「清空记录」——清后不再显示之前的记录
+    fireEvent.click(screen.getByTestId('clear-records'))
+    expect(api.clearFinishedTransfers).toHaveBeenCalled()
+    act(() => {
+      api.transfersProgressCallbacks.forEach((cb) => cb([]))
+    })
+    await waitFor(() => expect(screen.queryByTestId('xfer-row')).toBeNull())
+    expect(screen.queryByTestId('clear-records')).toBeNull()
+  })
+
+  // 2026-12-01 所有者反馈：未开过下载记录浮窗时，点[下载]也必须看到记录
+  it('点击[下载]即出现记录（不依赖传输弹窗/进度事件）', async () => {
+    const api = installCwbMock({
+      projects: [pRemote],
+      tasks: [makeTask({ id: 'tr', projectId: 'pr', name: '远', status: 'running' })],
+      connections: [conn1]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: '/home/dev/app/release/a.zip' }],
+      remote: true
+    })
+    vi.mocked(api.downloadRemoteFile).mockResolvedValue({
+      id: 't9',
+      direction: 'download',
+      name: 'a.zip',
+      status: 'queued',
+      transferredBytes: 0,
+      totalBytes: 100
+    })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 'tr', openTaskIds: ['tr'] })
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    fireEvent.click(screen.getByRole('button', { name: '下载' }))
+    await waitFor(() => expect(screen.getByTestId('xfer-row')).toBeDefined())
+    expect(screen.getByTestId('xfer-row').textContent).toContain('排队中')
+  })
+
+  it('下载启动失败（主进程返回 null）：留失败记录', async () => {
+    const api = installCwbMock({
+      projects: [pRemote],
+      tasks: [makeTask({ id: 'tr', projectId: 'pr', name: '远', status: 'running' })],
+      connections: [conn1]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: '/home/dev/app/release/a.zip' }],
+      remote: true
+    })
+    vi.mocked(api.downloadRemoteFile).mockResolvedValue(null)
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 'tr', openTaskIds: ['tr'] })
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    fireEvent.click(screen.getByRole('button', { name: '下载' }))
+    await waitFor(() => expect(screen.getByTestId('xfer-row').textContent).toContain('失败'))
   })
 })
 

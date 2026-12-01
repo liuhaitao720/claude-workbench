@@ -122,8 +122,35 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     void useAppStore.getState().openSshConsole(taskCid, dirOf(target))
   }
   const downloadRemote = (target: string): void => {
-    if (taskCid === undefined) return
-    void window.cwb.downloadRemoteFile(taskCid, target, baseOf(target))
+    // 2026-12-01 所有者反馈：不等传输事件——落单的 TransferItem 直接进「传输记录」节；
+    // 启动失败/无连接也留一条失败记录（否则用户点下载看不到任何反馈）
+    const failRow = (msg: string): void =>
+      setXfer((prev) => [
+        {
+          id: `xfer-err-${Date.now()}`,
+          direction: 'download',
+          name: baseOf(target),
+          status: 'error',
+          transferredBytes: 0,
+          totalBytes: 0,
+          error: msg
+        },
+        ...prev
+      ])
+    if (taskCid === undefined) {
+      failRow(tr('files.xferError'))
+      return
+    }
+    void window.cwb
+      .downloadRemoteFile(taskCid, target, baseOf(target))
+      .then((it) => {
+        if (it === null) {
+          failRow(tr('files.xferError'))
+          return
+        }
+        setXfer((prev) => (prev.some((x) => x.id === it.id) ? prev : [it, ...prev]))
+      })
+      .catch(() => failRow(tr('files.xferError')))
   }
   /** 交付/会话写入共用行（本机开文件/开目录；远程定位/下载/复制路径） */
   const fileRow = (path: string, label: string | undefined, testId: string): React.JSX.Element => (
@@ -206,7 +233,20 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
         </button>
         {filesOpen && (
           <div className="term-files-pop" role="dialog" aria-label={tr('term.filesTitle')}>
-            <span className="term-files-head">{tr('term.filesTitle')}</span>
+            {/* 2026-12-01 所有者指令：标题栏右侧「清空记录」——清掉已结束的传输记录（进行中保留） */}
+            <div className="term-files-headbar">
+              <span className="term-files-head">{tr('term.filesTitle')}</span>
+              {xfer.length > 0 && (
+                <button
+                  type="button"
+                  className="btn small"
+                  data-testid="clear-records"
+                  onClick={() => void window.cwb.clearFinishedTransfers()}
+                >
+                  {tr('term.clearRecords')}
+                </button>
+              )}
+            </div>
             {files === null && <span className="term-files-empty">…</span>}
             {files !== null && files.files.length === 0 && swRows.length === 0 && (
               <span className="term-files-empty">{tr('term.filesEmpty')}</span>
@@ -227,8 +267,12 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                   {tr('files.xferBtn')}
                 </span>
                 {[...xfer]
-                  .slice(-5)
-                  .reverse()
+                  .sort((a, b) => {
+                    const rank = (x: TransferItem): number =>
+                      x.status === 'active' || x.status === 'queued' ? 1 : 0
+                    return rank(b) - rank(a) || (b.finishedAt ?? 0) - (a.finishedAt ?? 0)
+                  })
+                  .slice(0, 5)
                   .map((i) => {
                     const p = i.totalBytes > 0 ? Math.round((i.transferredBytes / i.totalBytes) * 100) : 0
                     return (

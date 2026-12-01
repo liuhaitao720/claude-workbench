@@ -3604,6 +3604,8 @@ button {
 /* 2026-12-01 owner instruction: deliverables popover (task ctxbar "Files") */
 .term-files-pop{position:absolute;right:0;top:24px;z-index:240;width:420px;max-height:380px;background:var(--bg-dialog);border:1px solid var(--border-3);border-radius:8px;box-shadow:var(--shadow-md);padding:4px;display:flex;flex-direction:column;overflow:auto}
 .term-files-head{padding:4px 8px 2px;color:var(--text-4);font-size:11px}
+.term-files-headbar{display:flex;align-items:center;justify-content:space-between;padding:4px 6px 2px 8px}
+.term-files-headbar .term-files-head{padding:0}
 .term-files-row{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:6px}
 .term-files-row:hover{background:var(--bg-hover)}
 .term-files-path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2);font-size:12px}
