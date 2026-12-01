@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installCwbMock, makeConnection, makeProject, makeTask } from './test-helpers'
 import { useAppStore } from './store'
 import { App } from './App'
+import { computeXferPosBesideFiles } from './components/TaskTermStrip'
 
 const pLocal = makeProject({ id: 'pl', name: '本地', dir: 'D:\\proj-1' })
 const pRemote = makeProject({ id: 'pr', name: '远程', dir: '/home/dev/app', connectionId: 'c1' })
@@ -398,6 +399,28 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     fireEvent.click(within(screen.getByTestId('xfer-pop')).getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByTestId('xfer-pop')).toBeNull())
     expect(screen.getByTestId('files-btn')).toBeDefined()
+  })
+
+  // 2026-12-01 所有者反馈「2 个弹窗显示位置有点怪，没有整体排列」
+  it('完整传输浮窗贴文件浮窗侧边、顶部对齐（左侧优先，空间不足则右侧）', () => {
+    const left = computeXferPosBesideFiles(
+      { left: 1400, top: 220, right: 1820, height: 360 },
+      1920,
+      1080
+    )
+    expect(left.left).toBe(1400 - 360 - 8)
+    expect(left.top).toBe(220)
+
+    const right = computeXferPosBesideFiles(
+      { left: 20, top: 220, right: 440, height: 360 },
+      1920,
+      1080
+    )
+    expect(right.left).toBe(448)
+    expect(right.top).toBe(220)
+
+    const fallback = computeXferPosBesideFiles(null, 1920, 1080)
+    expect(fallback.top).toBeGreaterThan(500)
   })
 
   it('下载启动失败（主进程返回 null）：留失败记录', async () => {

@@ -15,6 +15,27 @@ import { pushEscape } from '../hooks/escape-stack'
 import { Icon } from './icons'
 import { computeTransfersPos, TransfersPopoverContent } from './TransfersPopover'
 
+/**
+ * 2026-12-01 所有者反馈「2 个弹窗显示位置有点怪，没有整体排列」：
+ * 完整传输浮窗贴「文件」浮窗侧边、顶部对齐（左侧优先，空间不足则右侧）；
+ * 文件浮窗不可测时回退右下角（download manager 惯例）。
+ */
+export function computeXferPosBesideFiles(
+  filesRect: { left: number; top: number; right: number; height: number } | null,
+  vw: number,
+  vh: number
+): { left: number; top: number; maxHeight: number } {
+  const w = Math.min(360, vw - 16)
+  if (filesRect === null || filesRect.right - filesRect.left <= 0) {
+    return computeTransfersPos(null, vw, vh)
+  }
+  const leftBeside = filesRect.left - w - 8
+  const left = leftBeside >= 8 ? leftBeside : Math.min(filesRect.right + 8, vw - w - 8)
+  const top = Math.max(8, Math.min(filesRect.top, vh - 96))
+  const maxHeight = Math.max(240, Math.min(filesRect.height, vh - top - 12))
+  return { left, top: Math.max(8, top), maxHeight: Math.min(maxHeight, vh - Math.max(8, top) - 12) }
+}
+
 /** 4.4 内置模型窗口表：现行全系 200k */
 const MODEL_WINDOW = 200_000
 
@@ -82,6 +103,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     computeTransfersPos(null, window.innerWidth, window.innerHeight)
   )
   const xferPopRef = useRef<HTMLDivElement>(null)
+  const filesPopRef = useRef<HTMLDivElement>(null)
   const taskCid = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
 
   // 4.2：本机任务前台 2s 轮询；远程不轮询（显示「—」——jsonl 在 VM 侧，随第 3 步发版）
@@ -143,11 +165,19 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     }
   }, [filesOpen])
 
-  // 完整传输弹窗：点击外部/Esc 收起；视口变化时重算右下定位
+  // 完整传输弹窗：与「文件」浮窗整体排列（侧边+顶部对齐）；点击外部/Esc 收起
   useEffect(() => {
     if (!xferPopOpen) return
-    const align = (): void =>
-      setXferPopPos(computeTransfersPos(null, window.innerWidth, window.innerHeight))
+    const align = (): void => {
+      const r = filesPopRef.current?.getBoundingClientRect() ?? null
+      setXferPopPos(
+        computeXferPosBesideFiles(
+          r === null ? null : { left: r.left, top: r.top, right: r.right, height: r.height },
+          window.innerWidth,
+          window.innerHeight
+        )
+      )
+    }
     align()
     const onDown = (ev: MouseEvent): void => {
       if (xferPopRef.current?.contains(ev.target as Node) !== true) setXferPopOpen(false)
@@ -158,12 +188,14 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
     window.addEventListener('resize', align)
+    window.addEventListener('scroll', align, true)
     return () => {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', align)
+      window.removeEventListener('scroll', align, true)
     }
-  }, [xferPopOpen])
+  }, [xferPopOpen, files])
 
   const tokens = usage?.tokens ?? null
   const pct = tokens === null ? null : Math.min(100, Math.round((tokens / MODEL_WINDOW) * 100))
@@ -303,7 +335,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
           <Icon name="chevron-down" size={12} />
         </button>
         {filesOpen && (
-          <div className="term-files-pop" role="dialog" aria-label={tr('term.filesTitle')}>
+          <div className="term-files-pop" ref={filesPopRef} role="dialog" aria-label={tr('term.filesTitle')}>
             {/* 2026-12-01 所有者指令：标题栏右侧「清空记录」——清掉已结束的传输记录（进行中保留） */}
             <div className="term-files-headbar">
               <span className="term-files-head">{tr('term.filesTitle')}</span>
