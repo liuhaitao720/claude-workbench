@@ -388,8 +388,16 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     fireEvent.click(await screen.findByTestId('files-btn'))
     await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
     fireEvent.click(screen.getByRole('button', { name: '下载' }))
-    await waitFor(() => expect(screen.getByTestId('xfer-row')).toBeDefined())
-    expect(screen.getByTestId('xfer-row').textContent).toContain('排队中')
+    // 2026-12-01 所有者指令：点[下载]弹出完整传输浮窗（两个浮窗，不合并）
+    await waitFor(() => expect(screen.getByTestId('xfer-pop')).toBeDefined())
+    expect(screen.getByTestId('xfer-table')).toBeDefined()
+    expect(screen.getByTestId('xfer-savedir')).toBeDefined()
+    await waitFor(() => expect(screen.getAllByTestId('xfer-row').length).toBeGreaterThan(0))
+    expect(screen.getAllByTestId('xfer-row')[0].textContent).toContain('排队中')
+    // 关闭完整浮窗后文件浮窗仍在
+    fireEvent.click(within(screen.getByTestId('xfer-pop')).getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByTestId('xfer-pop')).toBeNull())
+    expect(screen.getByTestId('files-btn')).toBeDefined()
   })
 
   it('下载启动失败（主进程返回 null）：留失败记录', async () => {
@@ -410,7 +418,10 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     fireEvent.click(await screen.findByTestId('files-btn'))
     await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
     fireEvent.click(screen.getByRole('button', { name: '下载' }))
-    await waitFor(() => expect(screen.getByTestId('xfer-row').textContent).toContain('失败'))
+    await waitFor(() => expect(screen.getByTestId('xfer-pop')).toBeDefined())
+    await waitFor(() =>
+      expect(screen.getAllByTestId('xfer-row')[0].textContent).toContain('失败')
+    )
   })
 })
 

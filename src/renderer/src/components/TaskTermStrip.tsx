@@ -6,12 +6,14 @@
  * 行内 ⟳=--resume 重启兜底。档位别名行取消（provider 场景下 CLI 默认档位名无意义）。
  * 模型配置与任务同侧：远程任务由 main 读 VM 侧 providers.json 并以 VM 视角探测（ModelsDetectGet）。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { DeliverablesResult, ModelsDetectResult, TaskRecord, TransferItem } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
 import { Icon } from './icons'
+import { computeTransfersPos, TransfersPopoverContent } from './TransfersPopover'
 
 /** 4.4 内置模型窗口表：现行全系 200k */
 const MODEL_WINDOW = 200_000
@@ -74,6 +76,12 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const [copiedAt, setCopiedAt] = useState(0)
   // 2026-12-01 所有者指令：浮层内嵌传输进度/结果（任务 tab 未挂文件面板时也能看到）
   const [xfer, setXfer] = useState<TransferItem[]>([])
+  // 2026-12-01 所有者指令：点[下载]直接弹出完整传输弹窗（与文件浮窗并存，不合并）
+  const [xferPopOpen, setXferPopOpen] = useState(false)
+  const [xferPopPos, setXferPopPos] = useState(() =>
+    computeTransfersPos(null, window.innerWidth, window.innerHeight)
+  )
+  const xferPopRef = useRef<HTMLDivElement>(null)
   const taskCid = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
 
   // 4.2：本机任务前台 2s 轮询；远程不轮询（显示「—」——jsonl 在 VM 侧，随第 3 步发版）
@@ -135,6 +143,28 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     }
   }, [filesOpen])
 
+  // 完整传输弹窗：点击外部/Esc 收起；视口变化时重算右下定位
+  useEffect(() => {
+    if (!xferPopOpen) return
+    const align = (): void =>
+      setXferPopPos(computeTransfersPos(null, window.innerWidth, window.innerHeight))
+    align()
+    const onDown = (ev: MouseEvent): void => {
+      if (xferPopRef.current?.contains(ev.target as Node) !== true) setXferPopOpen(false)
+    }
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') setXferPopOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', align)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', align)
+    }
+  }, [xferPopOpen])
+
   const tokens = usage?.tokens ?? null
   const pct = tokens === null ? null : Math.min(100, Math.round((tokens / MODEL_WINDOW) * 100))
   /** 路径辅助（posix/win 双分隔符） */
@@ -155,6 +185,8 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     void useAppStore.getState().openSshConsole(taskCid, dirOf(target))
   }
   const downloadRemote = (target: string): void => {
+    // 2026-12-01 所有者指令：点[下载]直接弹出完整传输弹窗（与文件浮窗并存，两个浮窗）
+    setXferPopOpen(true)
     // 2026-12-01 所有者反馈：不等传输事件——落单的 TransferItem 直接进「传输记录」节；
     // 启动失败/无连接也留一条失败记录（否则用户点下载看不到任何反馈）
     const failRow = (msg: string): void =>
@@ -249,6 +281,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
         : '—'
 
   return (
+    <>
     <div className="ctxbar" data-testid="task-ctxbar">
       <span className="path" title={task.cwd}>
         {task.cwd}
@@ -492,6 +525,19 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
         </>
       )}
     </div>
+      {/* 2026-12-01 所有者指令：完整传输弹窗——与文件浮窗并存的第二个浮窗，点[下载]即弹出 */}
+      {xferPopOpen &&
+        createPortal(
+          <TransfersPopoverContent
+            connectionId={taskCid ?? ''}
+            items={xfer}
+            onClose={() => setXferPopOpen(false)}
+            popRef={xferPopRef}
+            style={{ left: xferPopPos.left, top: xferPopPos.top, maxHeight: xferPopPos.maxHeight }}
+          />,
+          document.body
+        )}
+    </>
   )
 }
 /** 复制成功提示：2s 自动隐藏（skill §8 toast-dismiss 3-5s 下限取 2s 的轻量内联变体） */

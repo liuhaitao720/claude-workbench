@@ -5,7 +5,11 @@ import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { escapeStackSize } from '../hooks/escape-stack'
 import { SidebarMenu } from './SidebarMenu'
+import { computeTransfersPos, TransfersPopoverContent } from './TransfersPopover'
 import { compressNameError, defaultCompressName } from '../../../shared/remote-compress'
+
+/** 兼容既有测试/外部引用：定位函数迁至 TransfersPopover 共享模块 */
+export { computeTransfersPos } from './TransfersPopover'
 
 /**
  * v2.0 远程文件面板（用户确认原型 design/remote-files-2.0.html——FinalShell 式）：
@@ -1034,29 +1038,10 @@ function localPathsFromDataTransfer(dt: DataTransfer): string[] {
  *   SSH Workbench + 按连接子目录——默认目录也给「打开」按钮（v2.1.7 修复：
  *   此前仅自定义目录显示按钮）
  */
-/**
- * 传输浮窗定位纯函数（2026-12-01 修复：面板 display:none 时按钮 rect 全零，
- * 旧 align 把浮窗钉到左上角 (8,6)）。锚点可见=贴按钮右下；不可见（零矩形/未挂载）
- * =视口右下固定位（下载管理器惯例，可预测、不遮主操作区）。
- */
-export function computeTransfersPos(
-  rect: { right: number; bottom: number; width: number; height: number } | null,
-  vw: number,
-  vh: number
-): { left: number; top: number; maxHeight: number } {
-  const w = Math.min(360, vw - 16)
-  const visible = rect !== null && rect.width > 0 && rect.height > 0
-  const left = visible ? Math.max(8, Math.min(rect.right - w, vw - w - 8)) : Math.max(8, vw - w - 12)
-  const top = visible ? Math.min(rect.bottom + 6, Math.max(8, vh - 96)) : Math.max(8, vh - 432)
-  const maxHeight = Math.max(160, vh - top - 12)
-  return { left, top, maxHeight }
-}
-
 function TransfersButton({ connectionId, connName }: { connectionId: string; connName: string }) {
   const t = useI18n()
   const [items, setItems] = useState<TransferItem[]>([])
   const [open, setOpen] = useState(false)
-  const [saveDir, setSaveDir] = useState('')
   const slotRef = useRef<HTMLDivElement>(null)
   const btnRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
@@ -1069,14 +1054,8 @@ function TransfersButton({ connectionId, connName }: { connectionId: string; con
 
   useEffect(() => {
     void window.cwb.listTransfers().then(setItems).catch(() => {})
-    void window.cwb
-      .getTransfersSaveDir(connectionId)
-      .then((dir) => {
-        if (dir !== '') setSaveDir(dir)
-      })
-      .catch(() => {})
     return window.cwb.onTransfersProgress((fresh) => setItems(fresh))
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 目录随连接取一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 数据随连接取一次
   }, [connectionId, connName])
 
   useEffect(() => {
@@ -1116,14 +1095,8 @@ function TransfersButton({ connectionId, connName }: { connectionId: string; con
     }
   }, [open])
 
-  const openSaveDir = async (): Promise<void> => {
-    if (saveDir === '') return
-    await window.cwb.openLocalPath(saveDir).catch(() => undefined)
-  }
-
   const active = items.filter((i) => i.status === 'active' || i.status === 'queued')
   const failed = items.filter((i) => i.status === 'error')
-  const finished = items.filter((i) => i.status === 'done' || i.status === 'error' || i.status === 'canceled')
   const totalBytes = active.reduce((n, i) => n + i.totalBytes, 0)
   const doneBytes = active.reduce((n, i) => n + i.transferredBytes, 0)
   const pct = totalBytes > 0 ? Math.round((doneBytes / totalBytes) * 100) : 0
@@ -1182,130 +1155,13 @@ function TransfersButton({ connectionId, connName }: { connectionId: string; con
       {open &&
         pos !== null &&
         createPortal(
-          <div
-            ref={popRef}
-            className="xfer-pop"
+          <TransfersPopoverContent
+            connectionId={connectionId}
+            items={items}
+            onClose={() => setOpen(false)}
+            popRef={popRef}
             style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
-            role="dialog"
-            aria-label={t('files.xferBtn')}
-            data-testid="xfer-pop"
-          >
-            <div className="xfer-pop-head">
-              <b>{t('files.xferBtn')}</b>
-              <span className="xfer-pop-acts">
-                {finished.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn small"
-                    data-testid="btn-xfer-clear"
-                    onClick={() => void window.cwb.clearFinishedTransfers()}
-                  >
-                    {t('files.xferClear')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn small"
-                  aria-label={t('common.close')}
-                  onClick={() => setOpen(false)}
-                >
-                  ×
-                </button>
-              </span>
-            </div>
-            {active.length > 0 && (
-              <div className="xfer-pop-aggr">
-                <div className="prog">
-                  <i style={{ width: `${pct}%` }} />
-                </div>
-                <span className="xfer-meta">
-                  {pct}%{speed !== '' ? ` · ${speed}` : ''} · {t('files.transfersActive', { n: String(active.length) })}
-                </span>
-              </div>
-            )}
-            <p
-              className="xfer-savedir"
-              data-testid="xfer-savedir"
-              title={`${saveDir}（双击打开）`}
-              onDoubleClick={() => void openSaveDir()}
-            >
-              {t('files.saveDirLabel')}:{' '}
-              <span className="mono">{saveDir !== '' ? saveDir : t('files.defaultSaveDir')}</span>
-              {saveDir !== '' && (
-                <button
-                  type="button"
-                  className="btn small"
-                  style={{ marginLeft: 8 }}
-                  data-testid="btn-open-savedir"
-                  onClick={() => void openSaveDir()}
-                >
-                  {t('files.openDirBtn')}
-                </button>
-              )}
-            </p>
-            <div className="xfer-pop-list" data-testid="xfer-table">
-              {items.length === 0 ? (
-                <p className="xfer-empty">{t('files.xferEmpty')}</p>
-              ) : (
-                <>
-                  <div className="xfer-head">
-                    <span> </span>
-                    <span>{t('files.xferColFile')}</span>
-                    <span>{t('files.xferColProgress')}</span>
-                    <span>{t('files.xferColStatus')}</span>
-                    <span> </span>
-                  </div>
-                  {items.map((i) => {
-                    const p = i.totalBytes > 0 ? Math.round((i.transferredBytes / i.totalBytes) * 100) : 0
-                    return (
-                      <div key={i.id} className="xfer-row" data-transfer-id={i.id}>
-                        <span className="xfer-dir">{i.direction === 'upload' ? '⬆' : '⬇'}</span>
-                        <span className="xfer-name" title={i.name}>
-                          {i.name}
-                        </span>
-                        {i.status === 'active' || i.status === 'queued' ? (
-                          <>
-                            <div className="prog">
-                              <i style={{ width: `${p}%` }} />
-                            </div>
-                            <span className="xfer-st">
-                              {i.status === 'queued' ? t('files.xferQueued') : `${p}%`}
-                            </span>
-                            <button
-                              type="button"
-                              className="btn small danger"
-                              onClick={() => void window.cwb.cancelTransfer(i.id)}
-                            >
-                              ×
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <span className="xfer-st" data-status={i.status}>
-                              {i.status === 'done'
-                                ? t('files.xferDone')
-                                : i.status === 'canceled'
-                                  ? t('files.xferCanceled')
-                                  : (i.error ?? t('files.xferError'))}
-                            </span>
-                            {i.status === 'error' && (
-                              <button
-                                type="button"
-                                className="btn small"
-                                onClick={() => void window.cwb.retryTransfer(i.id)}
-                              >
-                                ↻
-                              </button>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    )
-                  })}
-                </>
-              )}
-            </div>
-          </div>,
+          />,
           document.body
         )}
     </div>
