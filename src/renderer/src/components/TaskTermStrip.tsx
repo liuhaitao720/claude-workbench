@@ -38,6 +38,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const [filesOpen, setFilesOpen] = useState(false)
   const [files, setFiles] = useState<DeliverablesResult | null>(null)
   const [sel, setSel] = useState('')
+  const [copiedAt, setCopiedAt] = useState(0)
   const taskCid = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
 
   // 4.2：本机任务前台 2s 轮询；远程不轮询（显示「—」——jsonl 在 VM 侧，随第 3 步发版）
@@ -108,6 +109,49 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     if (taskCid === undefined) return
     void window.cwb.downloadRemoteFile(taskCid, target, baseOf(target))
   }
+  /** 交付/会话写入共用行（本机开文件/开目录；远程定位/下载/复制路径） */
+  const fileRow = (path: string, label: string | undefined, testId: string): React.JSX.Element => (
+    <div key={path} className="term-files-row" data-testid={testId}>
+      <span className="term-files-path mono" title={path}>
+        {label !== undefined ? `${label} · ${path}` : path}
+      </span>
+      <span className="term-files-acts">
+        {files?.remote === true ? (
+          <>
+            <button type="button" className="btn small" onClick={() => locateRemote(path)}>
+              {tr('term.fileLocate')}
+            </button>
+            <button type="button" className="btn small" onClick={() => downloadRemote(path)}>
+              {tr('term.fileDownload')}
+            </button>
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => {
+                void window.cwb.clipboardWriteText(path)
+                setCopiedAt(Date.now())
+              }}
+            >
+              {tr('term.fileCopyPath')}
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn small" onClick={() => openLocal(path)}>
+              {tr('term.fileOpen')}
+            </button>
+            <button type="button" className="btn small" onClick={() => openLocal(dirOf(path))}>
+              {tr('term.fileOpenDir')}
+            </button>
+          </>
+        )}
+      </span>
+    </div>
+  )
+  // 2026-12-01 所有者反馈：代理未维护清单时，会话写入的文件也要可见（与清单去重）
+  const swRows = (files?.sessionWrites ?? []).filter(
+    (p) => !(files?.files ?? []).some((f) => f.path === p)
+  )
 
   // 4 档=provider 配置 slotModels 原样加载（缺失的档不渲染）；当前值=会话实测→任务固定→空
   const slotEntries = SLOTS.map((x) => ({ ...x, name: detect?.slots?.[x.id] })).filter(
@@ -146,44 +190,18 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
         {filesOpen && (
           <div className="term-files-pop" role="dialog" aria-label={tr('term.filesTitle')}>
             <span className="term-files-head">{tr('term.filesTitle')}</span>
-            {files !== null && files.files.length > 0 ? (
-              files.files.map((f) => (
-                <div key={f.path} className="term-files-row" data-testid="deliverable-row">
-                  <span className="term-files-path mono" title={f.path}>
-                    {f.label !== undefined ? `${f.label} · ${f.path}` : f.path}
-                  </span>
-                  <span className="term-files-acts">
-                    {files.remote === true ? (
-                      <>
-                        <button type="button" className="btn small" onClick={() => locateRemote(f.path)}>
-                          {tr('term.fileLocate')}
-                        </button>
-                        <button type="button" className="btn small" onClick={() => downloadRemote(f.path)}>
-                          {tr('term.fileDownload')}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn small"
-                          onClick={() => void window.cwb.clipboardWriteText(f.path)}
-                        >
-                          {tr('term.fileCopyPath')}
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button type="button" className="btn small" onClick={() => openLocal(f.path)}>
-                          {tr('term.fileOpen')}
-                        </button>
-                        <button type="button" className="btn small" onClick={() => openLocal(dirOf(f.path))}>
-                          {tr('term.fileOpenDir')}
-                        </button>
-                      </>
-                    )}
-                  </span>
-                </div>
-              ))
-            ) : (
-              <span className="term-files-empty">{files === null ? '…' : tr('term.filesEmpty')}</span>
+            {files === null && <span className="term-files-empty">…</span>}
+            {files !== null && files.files.length === 0 && swRows.length === 0 && (
+              <span className="term-files-empty">{tr('term.filesEmpty')}</span>
+            )}
+            {files !== null && files.files.map((f) => fileRow(f.path, f.label, 'deliverable-row'))}
+            {swRows.length > 0 && (
+              <>
+                <span className="term-files-head" data-testid="session-writes-head">
+                  {tr('term.sessionWrites')}
+                </span>
+                {swRows.map((p) => fileRow(p, undefined, 'session-write-row'))}
+              </>
             )}
             {files?.remote !== true && (
               <div className="term-files-foot">
@@ -304,6 +322,8 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
           </div>
         )}
       </span>
+      {/* 2026-12-01 所有者指令：复制成功自动隐藏提示（aria-live 礼貌级、不抢焦点） */}
+      {copiedAt > 0 && <CopiedHint at={copiedAt} onDone={() => setCopiedAt(0)} label={tr('term.copied')} />}
       {remote ? (
         <span className="occ-text" data-testid="usage-text">
           —
@@ -319,5 +339,17 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
         </>
       )}
     </div>
+  )
+}
+/** 复制成功提示：2s 自动隐藏（skill §8 toast-dismiss 3-5s 下限取 2s 的轻量内联变体） */
+function CopiedHint({ at, onDone, label }: { at: number; onDone: () => void; label: string }): React.JSX.Element {
+  useEffect(() => {
+    const h = setTimeout(onDone, 2000)
+    return () => clearTimeout(h)
+  }, [at, onDone])
+  return (
+    <span className="ctx-copied" role="status" aria-live="polite" data-testid="copied-hint">
+      {label}
+    </span>
   )
 }

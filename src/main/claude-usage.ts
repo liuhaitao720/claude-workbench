@@ -97,6 +97,48 @@ export function readObservedModels(file: string): string[] {
   return out
 }
 
+/** 写类工具（文件落盘/覆盖）——会话写入追踪口径（交付浮窗第二数据源） */
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+
+/**
+ * 2026-12-01 所有者反馈：本次会话写入的文件路径（最新在前、去重、≤30）。
+ * 数据源=jsonl 内 assistant 消息 content 中的 tool_use（name ∈ 写类工具）的 input.file_path。
+ * 清单（.cwb/deliverables.json）是人工约定；代理只输出文件而未维护清单时以本函数兜底展示。
+ * 同样尾读 512KB + 逆扫——运行中任务最近写入必然在尾部；半行/坏行跳过。
+ */
+export function readWrittenFiles(file: string): string[] {
+  if (!existsSync(file)) return []
+  const size = statSync(file).size
+  if (size <= 0) return []
+  const len = Math.min(size, TAIL_BYTES)
+  const buf = Buffer.alloc(len)
+  const fd = openSync(file, 'r')
+  try {
+    readSync(fd, buf, 0, len, size - len)
+  } finally {
+    closeSync(fd)
+  }
+  const out: string[] = []
+  const lines = buf.toString('utf8').split('\n')
+  for (let i = lines.length - 1; i >= 0 && out.length < 30; i--) {
+    const line = lines[i] ?? ''
+    if (line === '' || !line.includes('"file_path"') || !line.includes('"tool_use"')) continue
+    try {
+      const o = JSON.parse(line) as {
+        message?: { content?: Array<{ type?: string; name?: string; input?: { file_path?: unknown } }> }
+      }
+      for (const c of o.message?.content ?? []) {
+        if (c?.type !== 'tool_use' || typeof c.name !== 'string' || !WRITE_TOOLS.has(c.name)) continue
+        const p = c.input?.file_path
+        if (typeof p === 'string' && p !== '' && !out.includes(p)) out.push(p)
+      }
+    } catch {
+      continue
+    }
+  }
+  return out
+}
+
 /** 4.4 内置候选（/model 别名）；自由输入兜底在 UI 层 */
 export const MODEL_ALIASES: ReadonlyArray<{ id: string; labelKey: 'opus' | 'sonnet' | 'haiku' | 'fable' }> = [
   { id: 'opus', labelKey: 'opus' },

@@ -376,6 +376,12 @@ export interface DeliverablesResult {
   files: DeliverableItem[]
   /** 任务在远程 VM（清单经 SFTP 读取） */
   remote?: boolean
+  /**
+   * 2026-12-01 所有者反馈补充：本次会话写入的文件（jsonl tool_use Write/Edit/MultiEdit/
+   * NotebookEdit 的 file_path，最新在前、去重、≤30）。清单是人工约定，代理未维护清单时
+   * 其输出的文件也能在此找到（本机 fs / 远程 VM jsonl）。
+   */
+  sessionWrites?: string[]
 }
 
 /** 任务结束审查提示事件（main→renderer；每项目 10 分钟节流一次） */

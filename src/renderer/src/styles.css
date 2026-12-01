@@ -3610,3 +3610,6 @@ button {
 .term-files-acts{flex:none;display:inline-flex;gap:4px}
 .term-files-empty{padding:8px;color:var(--text-4);font-size:12px}
 .term-files-foot{display:flex;gap:8px;padding:6px 8px;border-top:1px solid var(--border-2);margin-top:2px}
+
+/* 2026-12-01 owner instruction: copied toast (auto-hide 2s, aria-live polite) */
+.ctx-copied{flex:none;padding:0 6px;border-radius:6px;background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok);font-size:11px;line-height:18px}

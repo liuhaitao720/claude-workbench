@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { EVENT_CHANNELS, IpcChannels } from '../shared/ipc-channels'
 import { translate } from '../shared/i18n'
@@ -93,7 +93,7 @@ import { createLocalProxy, type LocalProxyHandle } from './local-proxy'
 import { mainLanguage, setMainLanguage } from './language'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
 import { TermLocalManager, type TermLocalSession } from './term-local'
-import { readUsageSnapshot, readObservedModels, sessionFileFor } from './claude-usage'
+import { readUsageSnapshot, readObservedModels, sessionFileFor, readWrittenFiles } from './claude-usage'
 import { parseDeliverables } from './deliverables'
 import type { PtyBackend } from './pty-backend'
 import { RemotePtyHub } from './remote-pty'
@@ -2443,26 +2443,56 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   })
 
   // ── 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json；本机 fs / 远程 SFTP）──
+  // 2026-12-01 所有者反馈补充：清单是人工约定，代理未维护清单时其会话写入的文件也要可见——
+  // 结果并带 sessionWrites（jsonl 写类工具 file_path；本机直读 / VM 侧 exec 提取）。
+  /** 远程会话写入：VM jsonl 尾段提取写类工具 file_path（readWrittenFiles 同口径；失败=空） */
+  async function readRemoteWrittenFiles(cid: string, cwd: string, sid: string): Promise<string[]> {
+    try {
+      const enc = cwd.replace(/[^a-zA-Z0-9]/g, '-')
+      const f = `$HOME/.claude/projects/${enc}/${sid}.jsonl`
+      const cmd =
+        `f="${f}"; [ -f "$f" ] || exit 0; ` +
+        `grep -E '"name": *"(Write|Edit|MultiEdit|NotebookEdit)"' "$f" | ` +
+        `grep -o '"file_path": *"[^"]*"' | sed 's/^"file_path": *"//; s/"$//' | tail -60 | ` +
+        `while IFS= read -r p; do [ -e "$p" ] && printf '%s\\n' "$p"; done | ` +
+        `awk '!seen[$0]++' | head -30`
+      const r = await ctx.connection.exec(cid, cmd)
+      return r.stdout
+        .split('\n')
+        .map((s) => s.trim())
+        .filter((s) => s !== '')
+    } catch {
+      return []
+    }
+  }
   ipcMain.handle(IpcChannels.DeliverablesGet, async (_e, taskId: unknown) => {
-    if (typeof taskId !== 'string') return { files: [] }
+    if (typeof taskId !== 'string') return { files: [], sessionWrites: [] }
     const task = ctx.tasks.list().find((t) => t.id === taskId)
-    if (task === undefined) return { files: [] }
+    if (task === undefined) return { files: [], sessionWrites: [] }
     const cid = ctx.projects.get(task.projectId)?.connectionId
     const manifestPath = `${task.cwd}/.cwb/deliverables.json`
     try {
       if (cid === undefined) {
-        if (!existsSync(manifestPath)) return { files: [] }
-        const files = parseDeliverables(readFileSync(manifestPath, 'utf8'), task.cwd).filter((f) =>
-          existsSync(f.path)
-        )
-        return { files }
+        const files = existsSync(manifestPath)
+          ? parseDeliverables(readFileSync(manifestPath, 'utf8'), task.cwd).filter((f) => existsSync(f.path))
+          : []
+        const sessionWrites =
+          task.sessionId === ''
+            ? []
+            : readWrittenFiles(sessionFileFor(task.cwd, task.sessionId))
+                .map((p) => (isAbsolute(p) ? p : join(task.cwd, p)))
+                .filter((p) => existsSync(p))
+        return { files, sessionWrites }
       }
+      const sessionWrites =
+        task.sessionId === '' ? [] : await readRemoteWrittenFiles(cid, task.cwd, task.sessionId)
       const sftp = await ctx.connection.sftp(cid)
       const st = await sftp.statFile!(manifestPath)
-      if (!st.exists || st.isDir || st.size > 256 * 1024) return { files: [], remote: true }
+      if (!st.exists || st.isDir || st.size > 256 * 1024)
+        return { files: [], remote: true, sessionWrites }
       const buf = await sftp.readRange!(manifestPath, 0, st.size)
       // 远程=POSIX 解析（Windows 宿主不得用 node:path 拼 VM 路径；2026-12-01 修复）
-      return { files: parseDeliverables(buf.toString('utf8'), task.cwd, 'posix'), remote: true }
+      return { files: parseDeliverables(buf.toString('utf8'), task.cwd, 'posix'), remote: true, sessionWrites }
     } catch {
       return { files: [], remote: cid !== undefined }
     }

@@ -180,6 +180,59 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     fireEvent.click(await screen.findByTestId('files-btn'))
     await waitFor(() => expect(screen.getByText(/deliverables\.json/)).toBeDefined())
   })
+
+  // 2026-12-01 所有者反馈：代理只输出文件、未维护清单时，会话写入的文件也要可见
+  it('会话写入：清单为空时列出本次会话写入的文件（本机打开动作）', async () => {
+    const api = mountLocalTask()
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [],
+      remote: false,
+      sessionWrites: ['D:\\proj-1\\docs\\design\\accesscode-seed-flow-zh.html']
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('session-writes-head')).toBeDefined())
+    expect(screen.getByTestId('session-write-row').textContent).toContain('accesscode-seed-flow-zh.html')
+    fireEvent.click(screen.getByRole('button', { name: '打开' }))
+    expect(api.openLocalPath).toHaveBeenCalledWith(
+      'D:\\proj-1\\docs\\design\\accesscode-seed-flow-zh.html'
+    )
+  })
+
+  it('会话写入：与清单重复的路径不重复显示', async () => {
+    const api = mountLocalTask()
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: 'D:\\proj-1\\dist\\app.zip' }],
+      remote: false,
+      sessionWrites: ['D:\\proj-1\\dist\\app.zip', 'D:\\proj-1\\src\\new.ts']
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('session-write-row')).toBeDefined())
+    const swRows = screen.getAllByTestId('session-write-row')
+    expect(swRows).toHaveLength(1)
+    expect(swRows[0]!.textContent).toContain('new.ts')
+  })
+
+  it('复制路径：出现「已复制」提示并在 2s 后自动隐藏', async () => {
+    const api = installCwbMock({
+      projects: [pRemote],
+      tasks: [makeTask({ id: 'tr', projectId: 'pr', name: '远', status: 'running' })],
+      connections: [conn1]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: '/home/dev/app/release/a.zip' }],
+      remote: true
+    })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 'tr', openTaskIds: ['tr'] })
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    fireEvent.click(screen.getByRole('button', { name: '复制路径' }))
+    expect(await screen.findByTestId('copied-hint')).toBeDefined()
+    expect(screen.getByTestId('copied-hint').textContent).toBe('已复制')
+    await waitFor(() => expect(screen.queryByTestId('copied-hint')).toBeNull(), { timeout: 4000 })
+  })
 })
 
 })

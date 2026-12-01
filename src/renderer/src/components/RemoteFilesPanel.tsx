@@ -1034,6 +1034,24 @@ function localPathsFromDataTransfer(dt: DataTransfer): string[] {
  *   SSH Workbench + 按连接子目录——默认目录也给「打开」按钮（v2.1.7 修复：
  *   此前仅自定义目录显示按钮）
  */
+/**
+ * 传输浮窗定位纯函数（2026-12-01 修复：面板 display:none 时按钮 rect 全零，
+ * 旧 align 把浮窗钉到左上角 (8,6)）。锚点可见=贴按钮右下；不可见（零矩形/未挂载）
+ * =视口右下固定位（下载管理器惯例，可预测、不遮主操作区）。
+ */
+export function computeTransfersPos(
+  rect: { right: number; bottom: number; width: number; height: number } | null,
+  vw: number,
+  vh: number
+): { left: number; top: number; maxHeight: number } {
+  const w = Math.min(360, vw - 16)
+  const visible = rect !== null && rect.width > 0 && rect.height > 0
+  const left = visible ? Math.max(8, Math.min(rect.right - w, vw - w - 8)) : Math.max(8, vw - w - 12)
+  const top = visible ? Math.min(rect.bottom + 6, Math.max(8, vh - 96)) : Math.max(8, vh - 432)
+  const maxHeight = Math.max(160, vh - top - 12)
+  return { left, top, maxHeight }
+}
+
 function TransfersButton({ connectionId, connName }: { connectionId: string; connName: string }) {
   const t = useI18n()
   const [items, setItems] = useState<TransferItem[]>([])
@@ -1045,13 +1063,8 @@ function TransfersButton({ connectionId, connName }: { connectionId: string; con
   const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
 
   const align = (): void => {
-    const r = btnRef.current?.getBoundingClientRect()
-    if (r === undefined) return
-    const w = Math.min(360, window.innerWidth - 16)
-    const left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))
-    const top = Math.min(r.bottom + 6, Math.max(8, window.innerHeight - 96))
-    const maxHeight = Math.max(160, window.innerHeight - top - 12)
-    setPos({ left, top, maxHeight })
+    const r = btnRef.current?.getBoundingClientRect() ?? null
+    setPos(computeTransfersPos(r, window.innerWidth, window.innerHeight))
   }
 
   useEffect(() => {

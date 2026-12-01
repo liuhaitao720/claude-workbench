@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { RemoteFileEntry } from '../../shared/types'
 import { App } from './App'
 import { terminalCache, caretSequenceForClick } from './components/TerminalPanel'
+import { computeTransfersPos } from './components/RemoteFilesPanel'
 import { installCwbMock, makeConnection, makeProject, makeTask } from './test-helpers'
 import { useAppStore } from './store'
 
@@ -597,5 +598,22 @@ describe('第 2 步 W5+（2026-12-01 所有者指令）：跟随目录迁远程�
     expect(toggle.checked).toBe(before)
     fireEvent.click(toggle)
     expect(useAppStore.getState().sshFollowEnabled).toBe(!before)
+  })
+})
+
+describe('传输浮窗定位纯函数（2026-12-01 修复：面板隐藏时 rect 全零钉左上角）', () => {
+  it('锚点可见：贴按钮右下、不越视口', () => {
+    const pos = computeTransfersPos({ right: 1200, bottom: 300, width: 24, height: 24 }, 1600, 900)
+    expect(pos.left).toBeLessThanOrEqual(1200)
+    expect(pos.left).toBeGreaterThan(800)
+    expect(pos.top).toBe(306)
+    expect(pos.maxHeight).toBeGreaterThanOrEqual(160)
+  })
+  it('锚点不可见（零矩形/未挂载）：回退视口右下固定位，不再钉左上角', () => {
+    const zero = computeTransfersPos({ right: 0, bottom: 0, width: 0, height: 0 }, 1600, 900)
+    expect(zero.left).toBeGreaterThan(1200) // 右下，非左上
+    expect(zero.top).toBeGreaterThan(400)
+    const nul = computeTransfersPos(null, 1600, 900)
+    expect(nul).toEqual(zero)
   })
 })
