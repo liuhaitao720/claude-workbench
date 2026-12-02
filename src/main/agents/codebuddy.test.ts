@@ -61,11 +61,12 @@ describe('P1 codebuddy 适配器', () => {
     const line = JSON.stringify({
       type: 'function_call',
       message: { usage: { input_tokens: 27543, output_tokens: 319, cache_read_input_tokens: 25792 } },
-      providerData: { model: 'hy4-flash-free', requestModelId: 'hy4flash-free' }
+      providerData: { model: 'hy4-flash-free', requestModelId: 'hy4flash-free', messageId: 'cb-msg-1' }
     })
     expect(codebuddyAdapter.parseUsageLine(line)).toEqual({
       tokens: 27543,
       model: 'hy4-flash-free',
+      sampleKey: 'cb-msg-1',
       requestTokens: 1751,
       outputTokens: 319,
       cacheReadTokens: 25792,
@@ -77,6 +78,21 @@ describe('P1 codebuddy 适配器', () => {
     expect(
       parseCodebuddyUsageLine(JSON.stringify({ type: 'queue-operation', message: { usage: { input_tokens: 5 } } }))
     ).toBeNull()
+  })
+
+  // 2026-12-02：同一 messageId 的多条日志（不同 stepSeq/id）只观察一次
+  it('请求级采样键：同一 providerData.messageId 得到相同 sampleKey', () => {
+    const line = (entryId: string, stepSeq: number): string =>
+      JSON.stringify({
+        type: 'function_call',
+        id: entryId,
+        message: { usage: { input_tokens: 100, output_tokens: 5 } },
+        providerData: { messageId: 'cb-shared', conversationRequestId: 'conv-1', stepSeq }
+      })
+    const a = parseCodebuddyUsageLine(line('entry-a', 1))
+    const b = parseCodebuddyUsageLine(line('entry-b', 2))
+    expect(a?.sampleKey).toBe('cb-shared')
+    expect(b?.sampleKey).toBe('cb-shared')
   })
 
   it('模型切换/压缩/自检/白名单保持 CodeBuddy 口径', () => {

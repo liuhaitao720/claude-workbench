@@ -22,6 +22,7 @@ import type {
   StopTaskOptions,
   RemoteServerLogEvent,
   ReviewHintEvent,
+  ResumeRiskResult,
   SshClosedEvent,
   SshDataEvent,
   TaskActivityEvent,
@@ -40,6 +41,7 @@ import {
 import type { EffectiveTheme, Theme } from './theme'
 import { escapeStackSize, subscribeEscapeStack } from './hooks/escape-stack'
 import { defaultDesktopNotifyFlags, resolveDesktopNotifyFlags } from '../../shared/desktop-notify'
+import { normalizeContextWindowTokens } from '../../shared/context-window'
 
 // ── PTY 数据轻量 pub-sub（高频流，不进 zustand）────────────────────────
 // App mount 时经 initListeners 把 window.cwb.onPtyData 一次性接到 emitTaskData，
@@ -147,6 +149,10 @@ export interface SidebarPrefs {
   desktopNotify?: DesktopNotifyFlags
   /** P3：新建任务默认 agent CLI（经 getAppSettings 白名单读入） */
   defaultAgentId?: AgentId
+  /** v2.4.0 上下文窗口 token 数（经 getAppSettings 白名单读入，缺省 200k） */
+  contextWindowTokens?: number
+  /** v2.4.2 仅压缩不交接（不提示切换任务；缺省 false） */
+  compactOnly?: boolean
 }
 
 /** v2.0.1 侧栏作用域（用户确认原型 design/sidebar-scope-v2.html）：
@@ -739,7 +745,14 @@ interface AppState {
   createTaskFlow: (projectId: string, name: string, opts: CreateTaskOptions) => Promise<void>
   /** v2.2.2 opts.quiet=关任务窗口引发的停止——不推「已停止」到手机 */
   stopTaskFlow: (taskId: string, opts?: StopTaskOptions) => Promise<void>
-  resumeTaskFlow: (taskId: string) => Promise<void>
+  resumeTaskFlow: (taskId: string, cold?: boolean) => Promise<void>
+  /** R1：陈旧会话恢复确认（null=无待决提示） */
+  coldResume: (ResumeRiskResult & { taskId: string }) | null
+  dismissColdResume: () => void
+  /** 用户坚持恢复：带 cold=true 走首采样排除 + 60s 抑制 */
+  proceedColdResume: () => Promise<void>
+  /** 按推荐处理：写 handoff.md 并开新任务，不恢复旧会话 */
+  handoffColdResume: () => Promise<void>
   removeTaskFlow: (taskId: string, opts: RemoveTaskOptions) => Promise<void>
   renameTaskFlow: (taskId: string, name: string) => Promise<void>
   /** 切换单任务"跳过权限确认"（v0.3.1）：仅元数据，下次 spawn 生效 */
@@ -911,6 +924,10 @@ interface AppState {
   loadSidebarPrefs: () => Promise<void>
   /** P3：持久化新建任务默认 agent CLI */
   setDefaultAgent: (id: AgentId) => Promise<void>
+  /** v2.4.0：持久化上下文窗口 token 数（非法值归一为缺省） */
+  setContextWindowTokens: (value: number) => Promise<void>
+  /** v2.4.2：持久化「仅压缩不交接」开关 */
+  setCompactOnly: (value: boolean) => Promise<void>
   /** 新增/编辑连接档案；失败返回 null（具体错误文案落 connectionSaveError） */
   saveConnectionFlow: (input: ConnectionRecord) => Promise<ConnectionRecord | null>
   /**
@@ -1106,6 +1123,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
           serverNodesCollapsed: s.serverNodesCollapsed ?? {},
           sshGroupCollapsed: s.sshGroupCollapsed ?? {},
           ...(typeof s.defaultAgentId === 'string' ? { defaultAgentId: s.defaultAgentId } : {}),
+          ...(s.contextWindowTokens !== undefined
+            ? { contextWindowTokens: normalizeContextWindowTokens(s.contextWindowTokens) }
+            : {}),
+          ...(typeof s.compactOnly === 'boolean' ? { compactOnly: s.compactOnly } : {}),
         ...(s.sshSplit !== undefined ? { sshSplit: s.sshSplit } : {}),
           // v2.3.0：本对象整体替换 uiSettings——新键必须写进这个字面量，否则写了读不回。
           // 存储语义「缺省不落键」：读回时经 resolve 补齐成完整开关组
@@ -1125,6 +1146,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
       set((s) => ({ uiSettings: { ...s.uiSettings, defaultAgentId: id } }))
     } catch (err) {
       console.error('[cwb] setDefaultAgent failed:', err)
+    }
+  },
+
+  setContextWindowTokens: async (value) => {
+    const normalized = normalizeContextWindowTokens(value)
+    try {
+      await window.cwb.setAppSettings({ contextWindowTokens: normalized })
+      set((s) => ({ uiSettings: { ...s.uiSettings, contextWindowTokens: normalized } }))
+    } catch (err) {
+      console.error('[cwb] setContextWindowTokens failed:', err)
+    }
+  },
+
+  setCompactOnly: async (value) => {
+    try {
+      await window.cwb.setAppSettings({ compactOnly: value })
+      set((s) => ({ uiSettings: { ...s.uiSettings, compactOnly: value } }))
+    } catch (err) {
+      console.error('[cwb] setCompactOnly failed:', err)
     }
   },
 
@@ -1428,6 +1468,26 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   handoffSuggest: null,
   dismissHandoff: () => set({ handoffSuggest: null }),
+
+  coldResume: null,
+  dismissColdResume: () => set({ coldResume: null }),
+  proceedColdResume: async () => {
+    const pending = get().coldResume
+    if (pending === null) return
+    set({ coldResume: null })
+    await get().resumeTaskFlow(pending.taskId, true)
+  },
+  handoffColdResume: async () => {
+    const pending = get().coldResume
+    if (pending === null) return
+    set({ coldResume: null })
+    try {
+      const created = await window.cwb.handoffCreate(pending.taskId)
+      set((s) => ({ tasks: upsertTask(s.tasks, created) }))
+    } catch (err) {
+      console.error('[cwb] handoffColdResume failed:', err)
+    }
+  },
   handoffCreateFlow: async (taskId) => {
     try {
       await window.cwb.handoffCreate(taskId)
@@ -1934,9 +1994,19 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  resumeTaskFlow: async (taskId) => {
+  resumeTaskFlow: async (taskId, cold = false) => {
     try {
-      const task = await window.cwb.resumeTask(taskId)
+      // R1：冷回放防护——先问 main 风险，陈旧会话先在工作台确认，不直接恢复
+      if (!cold) {
+        const risk = await window.cwb.resumeRiskCheck(taskId)
+        if (risk.stale) {
+          set({ coldResume: { taskId, ...risk } })
+          return
+        }
+      }
+      const task = cold
+        ? await window.cwb.resumeTask(taskId, true)
+        : await window.cwb.resumeTask(taskId)
       set((s) => ({ tasks: upsertTask(s.tasks, task) }))
       // v3.2：刚恢复的绿色就绪窗由 main 侧 noteSpawn 广播 idle 落地（activityMap）
     } catch (err) {
@@ -2135,11 +2205,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   openSettings: (section, editConnectionId) =>
     set({
-      // v1.7.0：携带连接编辑目标直达「连接与自检」时同步切到该连接作用域
-      // （connections 仅存在于远程作用域 rail——不切作用域会被重置效应弹回 general）
-      ...(editConnectionId !== undefined && editConnectionId !== null
-        ? { settingsScope: editConnectionId }
-        : {}),
+      // v2.4.1：连接档案只在本机作用域维护——携带编辑目标直达时保持/切回本机，
+      // 不切到连接作用域（远程作用域已无「连接与自检」分类）
+      settingsScope: 'local',
       settingsOpen: true,
       settingsOpenSection: section ?? 'general',
       settingsEditConnectionId: editConnectionId ?? null

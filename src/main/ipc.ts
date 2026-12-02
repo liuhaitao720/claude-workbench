@@ -1,7 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { EVENT_CHANNELS, IpcChannels } from '../shared/ipc-channels'
 import { translate } from '../shared/i18n'
 import type {
@@ -11,6 +12,7 @@ import type {
   ConnectionStateChangedEvent,
   CreateTaskOptions,
   DiffFileEntry,
+  HandoffSuggestEvent,
   NotifyConfig,
   NotifyEventFlags,
   ProjectRecord,
@@ -61,6 +63,9 @@ import {
   CliRunner,
   checkClaudeUpdateRemote,
   installClaudeCliRemote,
+  installCodebuddyCliRemote,
+  installCodebuddyCliLocal,
+  runCodebuddyAccountCommand,
   posixQuote,
   remoteClaudeVersion
 } from './cli-runner'
@@ -86,7 +91,7 @@ import {
   type DesktopNotifyDeps,
   type DesktopNotifier
 } from './desktop-notify'
-import { importRemoteSkillFolder, removeRemoteSkill } from './remote-skills'
+import { copyRemoteSkillFolder, importRemoteSkillFolder, removeRemoteSkill } from './remote-skills'
 import { FileTransferManager, type TransferItem } from './file-transfer'
 import { createModelsProbe, type ModelsProbeResult } from './provider-models'
 import { createLocalProxy, type LocalProxyHandle } from './local-proxy'
@@ -103,7 +108,13 @@ import {
 import { getAdapter } from './agents/registry'
 import { codebuddyProjectDirName } from './agents/codebuddy'
 import { TokenGovernor, type PersistedState } from './token-governor'
-import { parseDeliverables, sortByMtimeDesc } from './deliverables'
+import { inputDraft } from './input-draft'
+import {
+  DELIVERABLE_OUTPUT_DIRS,
+  discoverOutputArtifacts,
+  parseDeliverables,
+  sortByMtimeDesc
+} from './deliverables'
 import type { PtyBackend } from './pty-backend'
 import { RemotePtyHub } from './remote-pty'
 import {
@@ -317,6 +328,8 @@ export interface AppContext {
   readonly activity: TaskActivityHandle
   /** v0.5③ skill 扫描/导入/移除（回收站） */
   readonly skills: SkillsStore
+  /** v2.4.2 Skills 矩阵：CodeBuddy 用户级 skills（无插件来源） */
+  readonly skillsCodebuddy: SkillsStore
   /** v0.5③ CLI 命令执行器（独立隐藏 PTY，输出走 cwb:event:cli-output） */
   readonly cli: CliRunner
   /** v1.2.0 skill 市场（读本机 marketplace 目录；联网由 CLI 自身完成） */
@@ -759,6 +772,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     options.onPtyData?.(event)
   }
   const ptyOnExit = (taskId: string, exitCode?: number): void => {
+    inputDraft.clear(taskId) // 任务退出后不再保留未提交草稿，避免恢复后被误判为正在输入
     markStatus(taskId, 'exited', exitCode)
   }
   const localPty = new PtyManager({
@@ -1191,6 +1205,13 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     projects: () =>
       projects.list().filter((p) => p.connectionId === undefined || p.connectionId === ''),
     pluginSkills
+  })
+  // v2.4.2 Skills 矩阵：CodeBuddy 无插件机制，只读 ~/.codebuddy/skills
+  const codebuddySkills = new SkillsStore({
+    userRoot: () => join(homedir(), '.codebuddy', 'skills'),
+    projects: () => [],
+    plugins: false,
+    remoteSkillsDir: '.codebuddy/skills'
   })
 
   // v0.5③ CLI 命令执行器：独立隐藏 PTY，输出仅走 cwb:event:cli-output（不进 PtyData/noteBytes）
@@ -1785,6 +1806,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     termLocal,
     activity,
     skills,
+    skillsCodebuddy: codebuddySkills,
     cli,
     skillMarket,
     pluginSkills,
@@ -1847,7 +1869,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       /* 统计落盘失败不阻断任务 */
     }
   }
-  const tokenGovernor = new TokenGovernor({
+  const tokenGovernor: TokenGovernor = new TokenGovernor({
     now: Date.now,
     load: loadTokenStats,
     save: saveTokenStats,
@@ -1855,8 +1877,27 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     compactCommand: (instruction, taskId) => {
       const task = tasks.get(taskId)
       return getAdapter(task?.agentId).compactCommand(instruction)
-    }
+    },
+    // v2.4.0：窗口大小取自应用设置，改设置后下一次采样即生效（无需重启）
+    windowTokens: () => ctx.appSettings.get().contextWindowTokens,
+    // v2.4.0 排队修复：CLI 忙时键入会缓冲到任务结束；且输入框必须有未提交内容时不插话。
+    // 只有「任务 idle 且输入框为空」才放闸注入 /compact。
+    // 2026-12-02：inputDraft 只记用户键入，看不见治理器自己写进 PTY 的 /compact——
+    // 追加 hasInjectedCompact 检查，避免 token 采样波动时在同一输入框堆第二条。
+    canInject: (taskId): boolean =>
+      activity.current(taskId) === 'idle' &&
+      !inputDraft.hasDraft(taskId) &&
+      !tokenGovernor.hasInjectedCompact(taskId)
   })
+  /** R2 闸门：任务空闲且输入框为空（与自动压缩注入同一口径） */
+  const taskIdle = (taskId?: unknown): boolean =>
+    typeof taskId === 'string' && taskId !== '' &&
+    activity.current(taskId) === 'idle' && !inputDraft.hasDraft(taskId)
+  /** v2.4.2「仅压缩不交接」：长任务中用摘要替代现场可能丢信息——关掉交接提示，压缩照常 */
+  const broadcastHandoff = (e: HandoffSuggestEvent): void => {
+    if (ctx.appSettings.get().compactOnly === true) return
+    broadcast(IpcChannels.HandoffSuggest, e)
+  }
 
   // S2 连接档案存储（S5 起为远程上下文裁定/远端 sudo 密码解析的前置依赖——创建前移）
   const connectionsStore = new ConnectionsStore(app.getPath('userData'), electronSafeStorage())
@@ -1878,7 +1919,11 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   ipcMain.handle(IpcChannels.TasksCreate, (_e, projectId: string, name: string, opts: CreateTaskOptions) =>
     ctx.createTask(projectId, name, opts)
   )
-  ipcMain.handle(IpcChannels.TasksResume, (_e, taskId: string) => ctx.resumeTask(taskId))
+  ipcMain.handle(IpcChannels.TasksResume, (_e, taskId: string, cold?: boolean) => {
+    // R1：用户确认仍要恢复陈旧会话——登记首采样排除 + 60s 自动压缩抑制
+    if (cold === true) tokenGovernor.markColdResume(taskId)
+    return ctx.resumeTask(taskId)
+  })
   ipcMain.handle(IpcChannels.TasksStop, (_e, taskId: string, opts?: StopTaskOptions) =>
     ctx.stopTask(taskId, opts)
   )
@@ -2459,7 +2504,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     IpcChannels.TaskUsageGet,
     (_e, cwd: unknown, sessionId: unknown, agentId?: unknown, taskId?: unknown) => {
       if (typeof cwd !== 'string' || typeof sessionId !== 'string' || sessionId === '') {
-        return { tokens: null, model: null }
+        return { tokens: null, model: null, idle: false }
       }
       // P1：按任务 agent 取适配器（缺省 claude，返回值与改造前一致）
       const agent = getAdapter(typeof agentId === 'string' ? agentId : undefined)
@@ -2467,9 +2512,9 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       // T1：采样驱动治理（仅在 frontmost 任务轮询到用量时发生）
       if (typeof taskId === 'string' && taskId !== '') {
         const decision = tokenGovernor.observe(taskId, snap)
-        if (decision.handoff !== undefined) broadcast(IpcChannels.HandoffSuggest, decision.handoff)
+        if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
       }
-      return snap
+      return { ...snap, idle: taskIdle(taskId) }
     }
   )
 
@@ -2500,9 +2545,9 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
           if (snap !== null) {
             if (typeof taskId === 'string' && taskId !== '') {
               const decision = tokenGovernor.observe(taskId, snap)
-              if (decision.handoff !== undefined) broadcast(IpcChannels.HandoffSuggest, decision.handoff)
+              if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
             }
-            return { tokens: snap.tokens, model: snap.model }
+            return { tokens: snap.tokens, model: snap.model, idle: taskIdle(taskId) }
           }
         }
       } catch {
@@ -2550,7 +2595,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   ipcMain.handle(IpcChannels.HandoffCompactNow, (_e, taskId: unknown) => {
     if (typeof taskId === 'string' && taskId !== '') {
       const decision = tokenGovernor.compactNow(taskId)
-      if (decision.handoff !== undefined) broadcast(IpcChannels.HandoffSuggest, decision.handoff)
+      if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
     }
   })
 
@@ -2715,6 +2760,59 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     }
     return out
   }
+  // ── R1 冷回放防护：恢复前判定「空闲 > 缓存 TTL 且上下文 > 100k」────────────
+  // 只报告风险不替用户做决定；读失败按非陈旧处理，绝不阻断恢复。
+  ipcMain.handle(IpcChannels.ResumeRiskCheck, async (_e, taskId: unknown) => {
+    const empty = { stale: false, tokens: null, idleMs: 0 }
+    if (typeof taskId !== 'string') return empty
+    const task = ctx.tasks.list().find((t) => t.id === taskId)
+    if (task === undefined || task.sessionId === '' || task.sessionId === undefined) return empty
+    const agent = getAdapter(task.agentId)
+    const cid = ctx.projects.get(task.projectId)?.connectionId
+    let lastWriteMs = 0
+    let tokens: number | null = null
+    try {
+      if (cid === undefined) {
+        const file = agent.sessionFile(task.cwd, task.sessionId)
+        try {
+          lastWriteMs = statSync(file).mtimeMs
+        } catch {
+          // 会话文件不存在——无所谓陈旧
+        }
+        tokens = readUsageSnapshot(file, (line) => agent.parseUsageLine(line)).tokens
+      } else {
+        const enc =
+          agent.id === 'codebuddy' ? codebuddyProjectDirName(task.cwd) : task.cwd.replace(/[^a-zA-Z0-9]/g, '-')
+        const root = agent.id === 'codebuddy' ? '.codebuddy' : '.claude'
+        const f = `$HOME/${root}/projects/${enc}/${posixQuote(task.sessionId)}.jsonl`
+        const r = await ctx.connection.exec(cid, `f="${f}"; [ -f "$f" ] && { stat -c '%Y' "$f"; tail -c 524288 "$f"; }`)
+        const lines = r.stdout.split('\n')
+        const sec = Number((lines[0] ?? '').trim())
+        if (Number.isFinite(sec) && sec > 0) lastWriteMs = sec * 1000
+        for (let i = lines.length - 1; i >= 1; i--) {
+          const snap = agent.parseUsageLine(lines[i] ?? '')
+          if (snap !== null) {
+            tokens = snap.tokens
+            break
+          }
+        }
+      }
+    } catch {
+      // 读失败：按非陈旧放行，不阻断恢复
+    }
+    const idleMs = lastWriteMs > 0 ? Math.max(0, Date.now() - lastWriteMs) : 0
+    return { stale: idleMs > 5 * 60_000 && (tokens ?? 0) > 100_000, tokens, idleMs }
+  })
+
+  // ── R2 收工前压缩：任务空闲时注入带保留指令的 /compact ────────────────
+  ipcMain.handle(IpcChannels.WrapupCompact, (_e, taskId: unknown) => {
+    if (typeof taskId !== 'string') return
+    const task = ctx.tasks.list().find((t) => t.id === taskId)
+    if (task === undefined || activity.current(taskId) !== 'idle' || inputDraft.hasDraft(taskId)) return
+    // pty 是 RoutingPtyManager——按任务归属自动路由本机/远程，无需手工分流
+    tokenGovernor.wrapupCompact(taskId)
+  })
+
   ipcMain.handle(IpcChannels.DeliverablesGet, async (_e, taskId: unknown) => {
     if (typeof taskId !== 'string') return { files: [], sessionWrites: [] }
     const task = ctx.tasks.list().find((t) => t.id === taskId)
@@ -2730,11 +2828,29 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
             return 0
           }
         }
+        const manifestFiles = existsSync(manifestPath)
+          ? parseDeliverables(readFileSync(manifestPath, 'utf8'), task.cwd).filter((f) => existsSync(f.path))
+          : []
+        // v2.4.2：自动发现构建输出（Bash/electron-builder 产出不经 Write/Edit，清单又需手维护）
+        const localDirEntries: Record<string, Array<{ name: string; isDir: boolean }>> = {}
+        for (const d of DELIVERABLE_OUTPUT_DIRS) {
+          try {
+            localDirEntries[d] = readdirSync(join(task.cwd, d), { withFileTypes: true })
+              .filter((e) => e.isFile())
+              .map((e) => ({ name: e.name, isDir: false }))
+          } catch {
+            localDirEntries[d] = []
+          }
+        }
+        const discovered = discoverOutputArtifacts(task.cwd, 'platform', localDirEntries)
+        const seen = new Set<string>()
+        const merged = [...manifestFiles, ...discovered].filter((f) => {
+          if (seen.has(f.path)) return false
+          seen.add(f.path)
+          return existsSync(f.path)
+        })
         const files = sortByMtimeDesc(
-          (existsSync(manifestPath)
-            ? parseDeliverables(readFileSync(manifestPath, 'utf8'), task.cwd).filter((f) => existsSync(f.path))
-            : []
-          ).map((f) => ({ ...f, mtimeMs: mtimeOf(f.path) })),
+          merged.map((f) => ({ ...f, mtimeMs: mtimeOf(f.path) })),
           (f) => f.mtimeMs
         )
         const written =
@@ -2752,16 +2868,43 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
           ? []
           : await readRemoteWrittenFiles(cid, task.cwd, task.sessionId, task.agentId)
       const sftp = await ctx.connection.sftp(cid)
-      const st = await sftp.statFile!(manifestPath)
+      // v2.4.2：清单读取单独兜底——清单不存在/SFTP 读失败不应拖垮自动发现，
+      // 否则「代理没维护清单」的 CodeBuddy 任务连构建输出都看不到（整函数被 catch 返回空）。
       let parsed: Array<{ path: string; label?: string }> = []
-      if (st.exists && !st.isDir && st.size <= 256 * 1024) {
-        const buf = await sftp.readRange!(manifestPath, 0, st.size)
-        // 远程=POSIX 解析（Windows 宿主不得用 node:path 拼 VM 路径；2026-12-01 修复）
-        parsed = parseDeliverables(buf.toString('utf8'), task.cwd, 'posix')
+      try {
+        const st = await sftp.statFile!(manifestPath)
+        if (st.exists && !st.isDir && st.size <= 256 * 1024) {
+          const buf = await sftp.readRange!(manifestPath, 0, st.size)
+          // 远程=POSIX 解析（Windows 宿主不得用 node:path 拼 VM 路径；2026-12-01 修复）
+          parsed = parseDeliverables(buf.toString('utf8'), task.cwd, 'posix')
+        }
+      } catch {
+        parsed = []
       }
-      const mtimes = await remoteMtimeMap(cid, [...parsed.map((f) => f.path), ...sessionWritesRaw])
+      // v2.4.2：远程构建输出自动发现（SFTP listAll，仅顶层文件）
+      const remoteDirEntries: Record<string, Array<{ name: string; isDir: boolean }>> = {}
+      if (sftp.listAll !== undefined) {
+        for (const d of DELIVERABLE_OUTPUT_DIRS) {
+          try {
+            remoteDirEntries[d] = (await sftp.listAll(`${task.cwd}/${d}`)).map((e) => ({
+              name: e.name,
+              isDir: e.isDir
+            }))
+          } catch {
+            remoteDirEntries[d] = []
+          }
+        }
+      }
+      const discovered = discoverOutputArtifacts(task.cwd, 'posix', remoteDirEntries)
+      const seen = new Set<string>()
+      const merged = [...parsed, ...discovered].filter((f) => {
+        if (seen.has(f.path)) return false
+        seen.add(f.path)
+        return true
+      })
+      const mtimes = await remoteMtimeMap(cid, [...merged.map((f) => f.path), ...sessionWritesRaw])
       const files = sortByMtimeDesc(
-        parsed.map((f) => ({ ...f, mtimeMs: mtimes.get(f.path) ?? 0 })),
+        merged.map((f) => ({ ...f, mtimeMs: mtimes.get(f.path) ?? 0 })),
         (f) => f.mtimeMs
       )
       // 2026-12-01 所有者指令：记录按时间倒序（最新生成在最上）
@@ -2779,16 +2922,18 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   // v0.5③ skills（SkillInfo 归 renderer 弹窗消费；removeSkill 的归属校验在 main）。
   // S5 6.1=a：远程上下文（活跃连接）展示 VM 侧 ~/.claude/skills+插件清单
   // （listRemote；读失败返回空——不回落本机数据防跨机混淆）。
-  ipcMain.handle(IpcChannels.SkillsList, async (_e, cid: unknown) => {
+  ipcMain.handle(IpcChannels.SkillsList, async (_e, cid: unknown, agentId?: unknown) => {
     const c = asCid(cid)
     if (c !== undefined) {
       try {
-        return await ctx.skills.listRemote(ctx.connection, c)
+        // v2.4.2：远程也按 agent 分源——claude 读 VM ~/.claude/skills，CodeBuddy 读 ~/.codebuddy/skills
+        const store = agentId === 'codebuddy' ? ctx.skillsCodebuddy : ctx.skills
+        return await store.listRemote(ctx.connection, c)
       } catch {
         return [] // 连接中途掉线等——空清单（连接态另由侧栏呈现）
       }
     }
-    return ctx.skills.list()
+    return agentId === 'codebuddy' ? ctx.skillsCodebuddy.list() : ctx.skills.list()
   })
   ipcMain.handle(
     IpcChannels.SkillsImport,
@@ -2796,7 +2941,9 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       _e,
       cid: unknown,
       fromDir: string,
-      target: { scope: 'user' | 'project'; projectId?: string }
+      target: { scope: 'user' | 'project'; projectId?: string },
+      agentId?: unknown,
+      fromRemote?: unknown
     ) => {
       // v1.7.0 作用域化：cid 显式参数——远程=本机目录递归 SFTP 上传到 VM
       // ~/.claude/skills/<basename>（project 范围远程不支持——VM 侧项目目录不归
@@ -2806,7 +2953,12 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         if (target.scope !== 'user') {
           throw new Error(translate(mainLanguage(), 'skills.errRemoteWrite'))
         }
-        const dest = await importRemoteSkillFolder(ctx.connection, c, fromDir)
+        const targetAgent: 'claude' | 'codebuddy' = agentId === 'codebuddy' ? 'codebuddy' : 'claude'
+        // 矩阵行内安装：源目录是 VM 侧路径 → VM 内复制；市场导入：源目录在本机 → SFTP 上传
+        const dest =
+          fromRemote === true
+            ? await copyRemoteSkillFolder(ctx.connection, c, fromDir, targetAgent)
+            : await importRemoteSkillFolder(ctx.connection, c, fromDir, targetAgent)
         return {
           name: dest.split('/').pop() ?? '',
           description: '',
@@ -2814,7 +2966,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
           dir: dest
         } as SkillInfo
       }
-      return ctx.skills.importSkillFolder(fromDir, target)
+      return (agentId === 'codebuddy' ? ctx.skillsCodebuddy : ctx.skills).importSkillFolder(fromDir, target)
     }
   )
   ipcMain.handle(IpcChannels.SkillsRemove, async (_e, cid: unknown, skill: SkillInfo) => {
@@ -2981,6 +3133,30 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     }
     return installClaudeCli(ctx.cli, method)
   })
+  // v2.4.2 账号切换：一次性运行 codebuddy /login 或 /logout，输出回投 cli-output
+  ipcMain.handle(IpcChannels.CodebuddyAccountCommand, async (_e, command: unknown) => {
+    if (command !== '/login' && command !== '/logout') {
+      throw new Error('invalid account command')
+    }
+    return runCodebuddyAccountCommand(ctx.cli, command)
+  })
+  // v2.4.2 安装 CodeBuddy CLI：复用 claude 的 SSH 通道（本机固定 npm 模板 / 远程 sudo -S）
+  ipcMain.handle(IpcChannels.InstallCodebuddyCli, async (_e, cid: unknown) => {
+    const c = asCid(cid)
+    if (c !== undefined) {
+      const record = connectionsStore.get(c)
+      let password: string | undefined
+      if (record !== undefined && record.authMethod !== 'key') {
+        const secret = connectionsStore.revealSecret(record)
+        password = secret.password
+      }
+      return installCodebuddyCliRemote(ctx.cli, ctx.connection, c, {
+        password,
+        language: mainLanguage
+      })
+    }
+    return installCodebuddyCliLocal(ctx.cli)
+  })
   // v0.5④N webhook 通知
   // v0.9 应用设置
   ipcMain.handle(IpcChannels.FontsInstalled, () => ctx.fontScanner.getInstalledMonoFonts())
@@ -3002,6 +3178,20 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     const lat = typeof latest === 'string' ? latest : ''
     if (cur === '' || lat === '') return { notes: [], error: '参数缺失' }
     return fetchClaudeChangelog(cur, lat)
+  })
+  // v2.4.1 内置使用帮助：随版本打包到 resources/help；开发环境回退仓库 docs/。
+  ipcMain.handle(IpcChannels.HelpGet, () => {
+    const candidates = app.isPackaged
+      ? [join(process.resourcesPath, 'help', '使用帮助.md')]
+      : [join(app.getAppPath(), 'docs', '使用帮助.md')]
+    for (const file of candidates) {
+      try {
+        return { text: readFileSync(file, 'utf8') }
+      } catch {
+        /* 尝试下一个候选路径 */
+      }
+    }
+    return { text: '', error: '帮助文件未找到' }
   })
   // v2.0.1：本机路径用系统程序打开（文件管理器定位目录——传输条保存目录「打开」）；
   // 仅接受已存在的绝对路径（existsSync 守门，避免任意 openPath 探测）
@@ -3391,6 +3581,8 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   ipcMain.on(IpcChannels.PtyWrite, (_e, taskId: string, data: string) => {
     // v0.4.2 输入回显抑制：记录用户键入时刻（键入后 2s 内的 PTY 字节=TUI 重绘，不点亮 busy）
     activity.noteUserInput(taskId)
+    // v2.4.0 草稿闸门：输入框有未提交内容时，治理器不得把 /compact 插进用户正在输入的文字里
+    inputDraft.note(taskId, data)
     // v2.2.0 presence：桌面在场信号（节流广播，内容不落盘——只时间戳）
     ctx.answer.noteInput()
     pty.write(taskId, data)

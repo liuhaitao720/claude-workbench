@@ -6,7 +6,9 @@ import {
   NATIVE_INSTALL_FILE,
   NPM_INSTALL_ARGS,
   NPM_INSTALL_FILE,
+  KILL_TREE_TIMEOUT_MS,
   killTreeSync,
+  killTreeSyncFor,
   mergeAugmentedPath,
   nativeInstallTemplateFor,
   npmInstallTemplateFor,
@@ -140,6 +142,27 @@ describe('mergeAugmentedPath（Linux 增量 PATH 注入）', () => {
 describe('killTreeSync（按宿主平台分流；不误抛）', () => {
   it('对不存在 pid 尽力而为不抛（win taskkill 失败静默 / unix ESRCH 回退链）', () => {
     expect(() => killTreeSync(999_999_999)).not.toThrow()
+  })
+
+  it('v2.4.3 win：taskkill 必须带 timeout 兜底（壳进程挂起时 before-quit 不永久卡死）', () => {
+    const calls: Array<{ file: string; args: string[]; opts: { stdio: string; timeout?: number } }> = []
+    killTreeSyncFor('win32', 1234, (file, args, opts) => {
+      calls.push({ file, args, opts })
+      return undefined
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0].file).toBe('taskkill')
+    expect(calls[0].args).toEqual(['/PID', '1234', '/T', '/F'])
+    expect(calls[0].opts.stdio).toBe('ignore')
+    expect(calls[0].opts.timeout).toBe(KILL_TREE_TIMEOUT_MS)
+  })
+
+  it('v2.4.3 win：taskkill 超时抛错被吞（尽力而为，不阻断退出）', () => {
+    expect(() =>
+      killTreeSyncFor('win32', 1234, () => {
+        throw new Error('taskkill ETIMEDOUT')
+      })
+    ).not.toThrow()
   })
 })
 

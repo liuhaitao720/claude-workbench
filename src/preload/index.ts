@@ -35,6 +35,7 @@ import type {
   TaskUsageSnapshot,
   ModelsDetectResult,
   DeliverablesResult,
+  ResumeRiskResult,
   SshDataEvent,
   SkillInfo,
   SkillMarketEntry,
@@ -69,7 +70,8 @@ const api: CWBApi = {
   listTasks: (projectId) => ipcRenderer.invoke(IpcChannels.TasksList, projectId) as Promise<TaskRecord[]>,
   createTask: (projectId, name, opts) =>
     ipcRenderer.invoke(IpcChannels.TasksCreate, projectId, name, opts) as Promise<TaskRecord>,
-  resumeTask: (taskId) => ipcRenderer.invoke(IpcChannels.TasksResume, taskId) as Promise<TaskRecord>,
+  resumeTask: (taskId, cold) =>
+    ipcRenderer.invoke(IpcChannels.TasksResume, taskId, cold) as Promise<TaskRecord>,
   stopTask: (taskId, opts) =>
     ipcRenderer.invoke(IpcChannels.TasksStop, taskId, opts) as Promise<void>,
   removeTask: (taskId, opts) =>
@@ -125,9 +127,16 @@ const api: CWBApi = {
   pickDirectory: () => ipcRenderer.invoke(IpcChannels.DialogPickDirectory) as Promise<string | null>,
   // smoke
   // skills（v0.5③）
-  listSkills: (cid?: string) => ipcRenderer.invoke(IpcChannels.SkillsList, cid) as Promise<SkillInfo[]>,
-  importSkillFolder: (fromDir, target, cid?: string) =>
-    ipcRenderer.invoke(IpcChannels.SkillsImport, cid, fromDir, target) as Promise<SkillInfo>,
+  listSkills: (cid?: string, agentId?: 'claude' | 'codebuddy') =>
+    ipcRenderer.invoke(IpcChannels.SkillsList, cid, agentId) as Promise<SkillInfo[]>,
+  importSkillFolder: (
+    fromDir,
+    target,
+    cid?: string,
+    agentId?: 'claude' | 'codebuddy',
+    fromRemote?: boolean
+  ) =>
+    ipcRenderer.invoke(IpcChannels.SkillsImport, cid, fromDir, target, agentId, fromRemote) as Promise<SkillInfo>,
   removeSkill: (skill, cid?) =>
     ipcRenderer.invoke(IpcChannels.SkillsRemove, cid, skill) as Promise<void>,
   // cli 执行（v0.5③；M10 增可选 connectionId——缺省本机执行，既有调用零改动）
@@ -150,6 +159,10 @@ const api: CWBApi = {
     >,
   installClaudeCli: (method: 'native' | 'npm', cid?: string) =>
     ipcRenderer.invoke(IpcChannels.InstallCli, cid, method) as Promise<{ commandId: string }>,
+  installCodebuddyCli: (cid?: string) =>
+    ipcRenderer.invoke(IpcChannels.InstallCodebuddyCli, cid) as Promise<{ commandId: string }>,
+  codebuddyAccountCommand: (command: '/login' | '/logout') =>
+    ipcRenderer.invoke(IpcChannels.CodebuddyAccountCommand, command) as Promise<{ commandId: string }>,
   // 应用设置（v0.9）
   getAppSettings: () => ipcRenderer.invoke(IpcChannels.SettingsGet) as Promise<AppSettings>,
   getInstalledMonoFonts: () =>
@@ -157,6 +170,8 @@ const api: CWBApi = {
   // v1.0.8 外部链接（终端链接 → 系统浏览器，main 协议白名单）
   openExternal: (url) =>
     ipcRenderer.invoke(IpcChannels.ShellOpenExternal, url) as Promise<boolean>,
+  // v2.4.1 内置使用帮助（随版本打包；无网络依赖）
+  helpGet: () => ipcRenderer.invoke(IpcChannels.HelpGet) as Promise<{ text: string; error?: string }>,
   // v1.1.0 应用自更新
   checkAppUpdate: (force) =>
     ipcRenderer.invoke(IpcChannels.AppUpdateCheck, force === true) as Promise<AppUpdateInfo>,
@@ -457,6 +472,10 @@ const api: CWBApi = {
     ipcRenderer.invoke(IpcChannels.ModelsDetectGet, taskId) as Promise<ModelsDetectResult>,
   deliverablesGet: (taskId) =>
     ipcRenderer.invoke(IpcChannels.DeliverablesGet, taskId) as Promise<DeliverablesResult>,
+  resumeRiskCheck: (taskId) =>
+    ipcRenderer.invoke(IpcChannels.ResumeRiskCheck, taskId) as Promise<ResumeRiskResult>,
+  wrapupCompact: (taskId) =>
+    ipcRenderer.invoke(IpcChannels.WrapupCompact, taskId) as Promise<void>,
   reportSmoke: (payload) => {
     void ipcRenderer.send(IpcChannels.SmokeReport, payload)
   }

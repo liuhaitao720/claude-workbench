@@ -8,7 +8,7 @@
  * 仅 claude/sudo/mktemp/npm-which 四类命令以罐头应答（防真实安装/慢探测）。
  */
 import { execFile } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -22,10 +22,12 @@ import {
   buildRemoteNpmInstallCommand,
   checkClaudeUpdateRemote,
   installClaudeCliRemote,
+  installCodebuddyCliRemote,
   CliRunner,
   posixQuote
 } from '../cli-runner'
 import { runSelfCheck } from '../ssh/self-check'
+import { copyRemoteSkillFolder } from '../remote-skills'
 import type { ConnectionManager, SftpSession } from '../ssh/connection-manager'
 import type { ConnectionStateChangedEvent, SkillInfo, TaskRecord } from '../../shared/types'
 
@@ -94,6 +96,7 @@ function makeMockConnection(fixtureHome: string, opts: { online?: boolean; conne
   const sftp: SftpSession = {
     list: async () => [],
     readFile: async () => Buffer.from(''),
+    mkdir: async (_path: string) => undefined,
     writeFile: async (path, data) => {
       sftpWrites.push({ path, data: data.toString() })
     }
@@ -466,6 +469,42 @@ describe('S5 L2：sudo -S 命令构造与远端安装（6.6=B——密码不进 
     rmSync(work, { recursive: true, force: true })
   })
 
+  it('installCodebuddyCliRemote（系统前缀）：复用 sudo -S + SFTP 密码文件，安装 @tencent-ai/codebuddy-code', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'cwb-s5-cb-sudo-'))
+    const fixtureHome = realpathSync(mkdtempSync(join(work, 'home')))
+    const mock = makeMockConnection(fixtureHome, { online: true })
+    const outputs: Array<{ commandId: string; data?: string }> = []
+    const runner = new CliRunner({ onData: (e) => outputs.push(e), onExit: () => undefined })
+    const { commandId } = await installCodebuddyCliRemote(runner, mock.conn, 'c1', { password: PW })
+    await until(() => outputs.some((o) => o.commandId === commandId && o.data !== undefined))
+    expect(mock.sftpWrites).toEqual([{ path: '/tmp/tmp.cwbtestpw', data: `${PW}\n` }])
+    const sudoCmd = mock.commands.find((c) => c.startsWith('sudo -S'))
+    expect(sudoCmd).toBeDefined()
+    expect(sudoCmd).toContain('@tencent-ai/codebuddy-code')
+    expect(sudoCmd).not.toContain('@anthropic-ai/claude-code')
+    expect(sudoCmd).not.toContain(PW)
+    expect(sudoCmd).toContain(`< '/tmp/tmp.cwbtestpw'`)
+    rmSync(work, { recursive: true, force: true })
+  })
+
+  it('installCodebuddyCliRemote（用户前缀 npm）：免 sudo，直接安装 CodeBuddy', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'cwb-s5-cb-nosudo-'))
+    const fixtureHome = realpathSync(mkdtempSync(join(work, 'home')))
+    const mock = makeMockConnection(fixtureHome, { online: true })
+    const baseExec = mock.conn.exec.bind(mock.conn)
+    mock.conn.exec = async (id, command) =>
+      command.startsWith('bash -ic') && command.includes('command') && command.includes('npm')
+        ? { code: 0, stdout: `${fixtureHome}/.nvm/bin/npm\n`, stderr: '' }
+        : baseExec(id, command)
+    const outputs: Array<{ commandId: string; data?: string }> = []
+    const runner = new CliRunner({ onData: (e) => outputs.push(e), onExit: () => undefined })
+    await installCodebuddyCliRemote(runner, mock.conn, 'c1', {})
+    expect(mock.sftpWrites).toHaveLength(0)
+    expect(mock.commands.some((c) => c.startsWith('sudo -S'))).toBe(false)
+    expect(mock.commands.some((c) => c.includes('@tencent-ai/codebuddy-code'))).toBe(true)
+    rmSync(work, { recursive: true, force: true })
+  })
+
   it('installClaudeCliRemote：系统前缀而无密码（私钥档案）→ 明确报错（cli.errNoSudoPassword）', async () => {
     const work = mkdtempSync(join(tmpdir(), 'cwb-s5-sudo2-'))
     const fixtureHome = realpathSync(mkdtempSync(join(work, 'home')))
@@ -530,6 +569,12 @@ describe('S5 L2：skills/市场远端读 + 远程上下文路由（6.1=a）', ()
       join(fixtureHome, '.claude', 'skills', 'sentinel-skill', 'SKILL.md'),
       '---\nname: sentinel-skill\ndescription: VM 侧哨兵技能\nversion: 1.0.0\n---\n正文\n'
     )
+    // CodeBuddy 远端 skills 根（v2.4.2 矩阵：与 claude 侧内容不同）
+    mkdirSync(join(fixtureHome, '.codebuddy', 'skills', 'cb-only-skill'), { recursive: true })
+    writeFileSync(
+      join(fixtureHome, '.codebuddy', 'skills', 'cb-only-skill', 'SKILL.md'),
+      '---\nname: cb-only-skill\ndescription: VM 侧 CodeBuddy 技能\n---\n正文\n'
+    )
     const installPath = join(fixtureHome, '.claude', 'plugins', 'cache', 'official', 'demo', '1.0.0')
     mkdirSync(join(installPath, 'skills', 'demo-skill'), { recursive: true })
     writeFileSync(
@@ -588,6 +633,42 @@ describe('S5 L2：skills/市场远端读 + 远程上下文路由（6.1=a）', ()
       pluginId: 'demo@official',
       pluginEnabled: true
     })
+  })
+
+  it('SkillsList 远程按 agent 分源：codebuddy 读 VM ~/.codebuddy/skills（不再与 claude 同清单）', async () => {
+    const claude = await invoke<SkillInfo[]>(IpcChannels.SkillsList, savedId, 'claude')
+    const codebuddy = await invoke<SkillInfo[]>(IpcChannels.SkillsList, savedId, 'codebuddy')
+    expect(claude.some((s) => s.name === 'sentinel-skill')).toBe(true)
+    expect(claude.some((s) => s.name === 'cb-only-skill')).toBe(false)
+    expect(codebuddy.map((s) => s.name)).toEqual(['cb-only-skill'])
+    expect(codebuddy[0]?.dir).toBe(`${fixtureHome}/.codebuddy/skills/cb-only-skill`)
+  })
+
+  it('copyRemoteSkillFolder：VM 侧复制 skill（源=VM 路径）到 ~/.codebuddy/skills', async () => {
+    const src = `${fixtureHome}/.claude/skills/vm-copy-src`
+    mkdirSync(src, { recursive: true })
+    writeFileSync(join(src, 'SKILL.md'), '---\nname: vm-copy-src\n---\n正文\n')
+    const dest = await copyRemoteSkillFolder(mock.conn, 'c1', src, 'codebuddy')
+    expect(dest).toBe(`${fixtureHome}/.codebuddy/skills/vm-copy-src`)
+    expect(existsSync(join(dest, 'SKILL.md'))).toBe(true)
+    await expect(copyRemoteSkillFolder(mock.conn, 'c1', src, 'codebuddy')).rejects.toThrow()
+  })
+
+  it('SkillsImport 远程 codebuddy：上传到 VM ~/.codebuddy/skills', async () => {
+    const src = mkdtempSync(join(tmpdir(), 'cwb-cb-skill-'))
+    writeFileSync(join(src, 'SKILL.md'), '---\nname: cb-imported\n---\n正文\n')
+    try {
+      const r = await invoke<SkillInfo>(
+        IpcChannels.SkillsImport,
+        savedId,
+        src,
+        { scope: 'user' },
+        'codebuddy'
+      )
+      expect(r.dir).toBe(`${fixtureHome}/.codebuddy/skills/${src.split('/').pop()}`)
+    } finally {
+      rmSync(src, { recursive: true, force: true })
+    }
   })
 
   it('SkillsImport 远程上下文：project 范围拒绝（VM 侧项目目录不归客户端管）', async () => {

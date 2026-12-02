@@ -34,6 +34,11 @@ const fakePtyModule = vi.hoisted(() => {
 vi.mock('node-pty', () => ({ spawn: fakePtyModule.spawn }))
 
 /** pty-manager 桩：resolveClaudeCommand 固定返回（防真实 where 探测的不确定性）；env 剥离逻辑用真实现 */
+vi.mock('../agents/codebuddy', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../agents/codebuddy')>()
+  return { ...actual, resolveCodebuddyCommand: vi.fn(async () => '/usr/local/bin/codebuddy') }
+})
+
 vi.mock('../pty-manager', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../pty-manager')>()
   return {
@@ -47,7 +52,8 @@ import {
   CliRunner,
   CLI_SUBCOMMAND_WHITELIST,
   tokenizeCommand,
-  validateClaudeCommand
+  validateClaudeCommand,
+  runCodebuddyAccountCommand
 } from '../cli-runner'
 import { buildClaudeEnv, resolveClaudeCommand } from '../pty-manager'
 import type { CliOutputEvent } from '../../shared/types'
@@ -203,6 +209,17 @@ describe('CliRunner（假 PTY 缝）', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('runCodebuddyAccountCommand：一次性启动 codebuddy /login 或 /logout（固定参数，不写任务终端）', async () => {
+    fakePtyModule.spawns.length = 0
+    const login = await runCodebuddyAccountCommand(runner, '/login')
+    expect(fakePtyModule.spawns[0]?.file).toBe('/usr/local/bin/codebuddy')
+    expect(fakePtyModule.spawns[0]?.args).toEqual(['/login'])
+    expect(runner.isRunning(login.commandId)).toBe(true)
+    const logout = await runCodebuddyAccountCommand(runner, '/logout')
+    expect(fakePtyModule.spawns[1]?.args).toEqual(['/logout'])
+    expect(runner.isRunning(logout.commandId)).toBe(true)
   })
 
   it('spawnFixed：固定模板（installClaudeCli 用）不经白名单；cwd=homedir、TERM 透传', async () => {

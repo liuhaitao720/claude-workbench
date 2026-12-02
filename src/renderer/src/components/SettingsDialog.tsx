@@ -6,7 +6,7 @@ import { useEscapeClose } from '../hooks/useEscapeClose'
 import { CliOutputView } from './CliOutputView'
 import { ConnectionsSection, RemoteProxyPanel } from './ConnectionsSettings'
 import { AgentSettings } from './AgentSettings'
-import { SettingsScopeBar, NEW_SCOPE } from './SettingsScopeBar'
+import { SettingsScopeBar } from './SettingsScopeBar'
 import { SkillsSection } from './SkillsSection'
 import { NotifyEventsAnswer } from './NotifyAdvanced'
 import { DesktopNotifySettings } from './DesktopNotifySettings'
@@ -180,6 +180,7 @@ const CLAUDE_DOCS_URL = 'https://claude.ai/docs/setup'
  */
 const LOCAL_SECTIONS: ReadonlyArray<{ id: SettingsSectionId; labelKey: MessageKey }> = [
   { id: 'general', labelKey: 'settings.sectionGeneral' },
+  { id: 'connections', labelKey: 'settings.sectionConn' },
   { id: 'providers', labelKey: 'settings.sectionProviders' },
   { id: 'cli', labelKey: 'settings.sectionCli' },
   { id: 'agents', labelKey: 'settings.sectionAgents' },
@@ -189,7 +190,6 @@ const LOCAL_SECTIONS: ReadonlyArray<{ id: SettingsSectionId; labelKey: MessageKe
   { id: 'about', labelKey: 'settings.sectionAbout' }
 ]
 const REMOTE_SECTIONS: ReadonlyArray<{ id: SettingsSectionId; labelKey: MessageKey }> = [
-  { id: 'connections', labelKey: 'settings.sectionConn' },
   { id: 'cli', labelKey: 'settings.sectionCli' },
   { id: 'agents', labelKey: 'settings.sectionAgents' },
   { id: 'server', labelKey: 'settings.sectionServer' },
@@ -197,6 +197,15 @@ const REMOTE_SECTIONS: ReadonlyArray<{ id: SettingsSectionId; labelKey: MessageK
   { id: 'providers', labelKey: 'settings.sectionProviders' },
   { id: 'notify', labelKey: 'settings.sectionNotify' },
   { id: 'skills', labelKey: 'settings.sectionSkills' }
+]
+
+/** v2.4.1 左栏按场景分组；只渲染当前作用域实际存在的分类 */
+const NAV_GROUPS: ReadonlyArray<{ id: string; labelKey: MessageKey; sections: SettingsSectionId[] }> = [
+  { id: 'workbench', labelKey: 'settings.navGroupWorkbench', sections: ['general'] },
+  { id: 'agent', labelKey: 'settings.navGroupAgent', sections: ['agents'] },
+  { id: 'network', labelKey: 'settings.navGroupNetwork', sections: ['connections', 'proxy'] },
+  { id: 'extension', labelKey: 'settings.navGroupExtension', sections: ['notify', 'skills', 'server'] },
+  { id: 'about', labelKey: 'settings.navGroupAbout', sections: ['about'] }
 ]
 
 function errMsg(err: unknown): string {
@@ -257,11 +266,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   // 读写全部显式经 cid（IPC 已参数化——弃 activeConnectionId 隐式路由）
   const defaultAgentId = useAppStore((s) => s.uiSettings.defaultAgentId)
   const scope = useAppStore((s) => s.settingsScope)
-  const scopeCid = scope !== 'local' && scope !== NEW_SCOPE ? scope : undefined
+  const scopeCid = scope !== 'local' ? scope : undefined
   const isLocalScope = scope === 'local'
   const connectionStates = useAppStore((s) => s.connectionStates)
   const scopeConnected = scopeCid !== undefined && connectionStates[scopeCid]?.state === 'connected'
-  /** 远程作用域离线锁定（「连接与自检」除外——档案编辑/发起连接必须可用） */
+  /** 远程作用域离线锁定（连接档案只在本机维护，远程作用域无此分类） */
   const sectionLocked = scopeCid !== undefined && !scopeConnected
   // v1.4 模型服务：档案列表 + 表单态（null=列表态）+ 操作反馈
   const [providerState, setProviderState] = useState<ProviderRegistryState>({ providers: [] })
@@ -326,11 +335,23 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [appUpdReady, setAppUpdReady] = useState(false)
   /** v1.2.1 自动升级开关（main settings.json 持久化；缺省开） */
   const [autoUpdate, setAutoUpdate] = useState(false)
+  /** v2.4.1 内置使用帮助：只读视图，内容来自随版本打包的 Markdown */
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [settingsLive, setSettingsLive] = useState('')
+  const [helpText, setHelpText] = useState('')
+  const [helpError, setHelpError] = useState('')
   /** S14：当前展示的分类（默认首项「外观」；v1.2.2 起无 ⓘ 直达入口）。
    *  S6：初值取 store.settingsOpenSection（服务器菜单「编辑连接…」等入口直达用） */
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () => useAppStore.getState().settingsOpenSection
   )
+  useEffect(() => {
+    const found = (isLocalScope ? LOCAL_SECTIONS : REMOTE_SECTIONS).find((s) => s.id === activeSection)
+    setSettingsLive(t('settings.sectionLive', { name: t((found?.labelKey ?? 'settings.sectionGeneral') as MessageKey) }))
+  }, [activeSection, isLocalScope, t])
+  // v2.4.2：左栏收敛后 providers/cli 不再有导航入口，仍支持 openSettings(section) 直达
+  const storeSection = useAppStore((state) => state.settingsOpenSection)
+  useEffect(() => setActiveSection(storeSection), [storeSection])
   /** 作用域切换时分类重置到该作用域首项（跨作用域分类不保留——防悬空渲染） */
   useEffect(() => {
     setActiveSection((prev) => {
@@ -838,265 +859,288 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       }}
     >
       <div className="dialog settings-dialog" role="dialog" aria-label={t('settings.aria')}>
-        <p className="dialog-title">{t('settings.title')}</p>
+        <a className="settings-skip-link" href="#settings-content">{t('settings.skipContent')}</a>
+        <p className="dialog-title">
+          {t('settings.title')}
+          <button type="button" className="settings-close-x" aria-label={t('settings.closeAria')} onClick={() => useAppStore.getState().closeSettings()}>×</button>
+        </p>
         {/* v1.7.0 作用域条：本机 | 各连接（动态） | ＋新建；右侧数据源提示 */}
         <SettingsScopeBar />
+        <p className="settings-live" role="status" aria-live="polite" data-testid="settings-live">{settingsLive}</p>
         <div className="settings-layout">
           <nav className="settings-nav" aria-label={t('settings.navAria')}>
-            {(isLocalScope ? LOCAL_SECTIONS : REMOTE_SECTIONS).map((sec) => {
-              const id = sec.id as SettingsSectionId
-              const label = t(sec.labelKey)
+            {NAV_GROUPS.map((group) => {
+              const items = (isLocalScope ? LOCAL_SECTIONS : REMOTE_SECTIONS).filter((sec) =>
+                group.sections.includes(sec.id as SettingsSectionId)
+              )
+              if (items.length === 0) return null
               return (
-                <button
-                  key={id}
-                  type="button"
-                  className={activeSection === id ? 'settings-nav-item active' : 'settings-nav-item'}
-                  aria-label={label}
-                  aria-current={activeSection === id ? 'true' : undefined}
-                  onClick={() => setActiveSection(id)}
-                >
-                  <span className="settings-nav-label">{label}</span>
-                  <span className="settings-nav-summary">{sectionSummaries[id] ?? ''}</span>
-                </button>
+                <div key={group.id} className="settings-nav-group">
+                  <p className="settings-nav-group-label">{t(group.labelKey)}</p>
+                  {items.map((sec) => {
+                    const id = sec.id as SettingsSectionId
+                    const label = t(sec.labelKey)
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={activeSection === id ? 'settings-nav-item active' : 'settings-nav-item'}
+                        aria-label={label}
+                        aria-current={activeSection === id ? 'true' : undefined}
+                        onClick={() => setActiveSection(id)}
+                      >
+                        <span className="settings-nav-label">{label}</span>
+                        <span className="settings-nav-summary">{sectionSummaries[id] ?? ''}</span>
+                      </button>
+                    )
+                  })}
+                </div>
               )
             })}
           </nav>
-          <div className="settings-body">
+          <div className="settings-body" id="settings-content">
             {/* 外观：主题三选（迁自 About）+ 终端跟随开关（默认关——ANSI 彩色浅底不可读）
                 + 界面语言（v1.2.0 中英切换，即时生效并同步 main 侧托盘/退出文案） */}
-                        {activeSection === 'general' && isLocalScope && (
-              <div className="dialog-section">
-                {/* v1.4「通用」= 外观+终端+通知+启动 合并（左栏收敛 4 分类）；单一 110px 行栅格 */}
-                <p className="form-subtitle">{t('settings.sectionAppearance')}</p>
-                <div className="settings-form">
-                  <div className="form-row">
-                    <span className="form-label">{t('settings.themeAria')}</span>
-                    <div className="form-control theme-choice" role="radiogroup" aria-label={t('settings.themeAria')}>
-                      {themeChoices.map((c) => (
-                        <label key={c.value}>
+            {activeSection === 'general' && isLocalScope && (
+              <div className="dialog-section settings-grid">
+                {/* 外观 */}
+                <section className="settings-card">
+                  <h3 className="settings-card-title">{t('settings.sectionAppearance')}</h3>
+                  <p className="settings-card-desc">{t('settings.generalAppearanceDesc')}</p>
+                  <div className="settings-form">
+                    <div className="form-row">
+                      <span className="form-label">{t('settings.themeAria')}</span>
+                      <div className="form-control theme-choice" role="radiogroup" aria-label={t('settings.themeAria')}>
+                        {themeChoices.map((c) => (
+                          <label key={c.value}>
+                            <input
+                              type="radio"
+                              name="ui-theme"
+                              checked={theme === c.value}
+                              onChange={() => setTheme(c.value)}
+                            />
+                            {c.label}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="form-row">
+                      <span className="form-label">{t('settings.language')}</span>
+                      <div className="form-control">
+                        <select
+                          className="settings-select val"
+                          aria-label={t('settings.language')}
+                          value={language}
+                          onChange={(e) => setLanguage(e.target.value as Language)}
+                        >
+                          {(Object.keys(LANGUAGE_LABELS) as Language[]).map((lang) => (
+                            <option key={lang} value={lang}>
+                              {LANGUAGE_LABELS[lang]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="form-row form-row-check">
+                      <label className="settings-check">
+                        <input
+                          type="checkbox"
+                          checked={termFollowsTheme}
+                          onChange={(e) => setTermFollowsTheme(e.target.checked)}
+                        />
+                        <span>{t('settings.termFollow')}</span>
+                      </label>
+                      <p className="settings-field-hint">{t('settings.termFollowHint')}</p>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 终端 */}
+                <section className="settings-card">
+                  <h3 className="settings-card-title">{t('settings.sectionTerminal')}</h3>
+                  <p className="settings-card-desc">{t('settings.generalTerminalDesc')}</p>
+                  <div className="settings-form">
+                    <div className="form-row">
+                      <span className="form-label">{t('settings.fontAria')}</span>
+                      <div className="form-control">
+                        <select
+                          className="settings-select val"
+                          aria-label={t('settings.fontAria')}
+                          value={fontFamily}
+                          onChange={(e) => {
+                            const applied = changeFontFamily(e.target.value)
+                            setFontFamily(applied)
+                          }}
+                        >
+                          {/* 仅显示已装字体：白名单∩已装 + 本机检测到的等宽字体 */}
+                          {(() => {
+                            const fontOptions =
+                              installedFonts.length > 0
+                                ? installedFonts
+                                : (FONT_FAMILY_WHITELIST as readonly string[])
+                            return fontOptions.map((f) => (
+                              <option key={f} value={f}>
+                                {f}
+                              </option>
+                            ))
+                          })()}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="form-row">
+                      <span className="form-label">{t('settings.fontSizeAria')}</span>
+                      <div className="form-control">
+                        <input
+                          className="settings-num"
+                          type="number"
+                          aria-label={t('settings.fontSizeAria')}
+                          min={FONT_SIZE_MIN}
+                          max={FONT_SIZE_MAX}
+                          step={1}
+                          value={fontSizeInput}
+                          onChange={(e) => applyFontSize(e.target.value)}
+                        />
+                        <span className="hint-inline">
+                          {t('settings.fontSizeHint', { min: FONT_SIZE_MIN, max: FONT_SIZE_MAX })}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 启动与窗口 */}
+                <section className="settings-card">
+                  <h3 className="settings-card-title">{t('settings.startupTitle')}</h3>
+                  <p className="settings-card-desc">{t('settings.generalStartupDesc')}</p>
+                  <div className="settings-form">
+                    <div className="form-row">
+                      <span className="form-label">{t('settings.closeBehaviorLabel')}</span>
+                      <div className="form-control theme-choice" role="radiogroup" aria-label={t('settings.closeBehaviorAria')}>
+                        <label>
                           <input
                             type="radio"
-                            name="ui-theme"
-                            checked={theme === c.value}
-                            onChange={() => setTheme(c.value)}
+                            name="close-behavior"
+                            checked={closeToTray}
+                            onChange={() => {
+                              setCloseToTray(true)
+                              void window.cwb.setAppSettings({ closeToTray: true })
+                            }}
                           />
-                          {c.label}
+                          {t('settings.closeToTray')}
                         </label>
-                      ))}
+                        <label>
+                          <input
+                            type="radio"
+                            name="close-behavior"
+                            checked={!closeToTray}
+                            onChange={() => {
+                              setCloseToTray(false)
+                              void window.cwb.setAppSettings({ closeToTray: false })
+                            }}
+                          />
+                          {t('settings.quitApp')}
+                        </label>
+                      </div>
+                    </div>
+                    <div className="form-row form-row-check">
+                      <label className="settings-check">
+                        <input
+                          type="checkbox"
+                          checked={launchAtLogin}
+                          onChange={(e) => {
+                            setLaunchAtLogin(e.target.checked)
+                            void window.cwb.setAppSettings({ launchAtLogin: e.target.checked })
+                          }}
+                        />
+                        <span>{t('settings.launchAtLogin')}</span>
+                      </label>
+                      <p className="settings-field-hint">{t('settings.startupHint')}</p>
                     </div>
                   </div>
-                  <div className="form-row">
-                    <span className="form-label">{t('settings.language')}</span>
-                    <div className="form-control">
-                      <select
-                        className="settings-select val"
-                        aria-label={t('settings.language')}
-                        value={language}
-                        onChange={(e) => setLanguage(e.target.value as Language)}
-                      >
-                        {(Object.keys(LANGUAGE_LABELS) as Language[]).map((lang) => (
-                          <option key={lang} value={lang}>
-                            {LANGUAGE_LABELS[lang]}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div className="form-row">
-                    <span className="form-label">{t('settings.termFollow')}</span>
-                    <div className="form-control">
-                      <input
-                        type="checkbox"
-                        aria-label={t('settings.termFollow')}
-                        checked={termFollowsTheme}
-                        onChange={(e) => setTermFollowsTheme(e.target.checked)}
-                      />
-                      <span className="hint-inline">{t('settings.termFollowHint')}</span>
-                    </div>
-                  </div>
-                </div>
+                </section>
 
-                <p className="form-subtitle">{t('settings.sectionTerminal')}</p>
-                <div className="settings-form">
-                  <div className="form-row">
-                    <span className="form-label">{t('settings.fontAria')}</span>
-                    <div className="form-control">
-                      <select
-                        className="settings-select val"
-                        aria-label={t('settings.fontAria')}
-                        value={fontFamily}
-                        onChange={(e) => {
-                          const applied = changeFontFamily(e.target.value)
-                          setFontFamily(applied)
-                        }}
-                      >
-                        {/* v0.9.4（用户指令：不显示本机不支持的字体）：仅显示已装——
-                            白名单∩已装 + 本机检测到的其余等宽字体；扫描失败回退白名单全集 */}
-                        {(() => {
-                          const fontOptions =
-                            installedFonts.length > 0
-                              ? installedFonts
-                              : (FONT_FAMILY_WHITELIST as readonly string[])
-                          return fontOptions.map((f) => (
-                            <option key={f} value={f}>
-                              {f}
-                            </option>
-                          ))
-                        })()}
-                      </select>
+                {/* 文件传输 */}
+                <section className="settings-card">
+                  <h3 className="settings-card-title">{t('settings.sectionTransfers')}</h3>
+                  <p className="settings-card-desc">{t('settings.generalTransfersDesc')}</p>
+                  <div className="settings-form">
+                    <div className="form-row">
+                      <span className="form-label">{t('settings.downloadDir')}</span>
+                      <div className="form-control">
+                        <input
+                          className="settings-input grow mono"
+                          type="text"
+                          aria-label={t('settings.downloadDir')}
+                          placeholder={t('settings.downloadDirHint')}
+                          value={downloadDir}
+                          onChange={(e) => {
+                            setDownloadDir(e.target.value)
+                            void window.cwb.setAppSettings({ downloadDir: e.target.value })
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn small"
+                          onClick={() =>
+                            void window.cwb.pickDirectory().then((d) => {
+                              if (d !== null) {
+                                setDownloadDir(d)
+                                void window.cwb.setAppSettings({ downloadDir: d })
+                              }
+                            })
+                          }
+                        >
+                          {t('settings.browseDir')}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="form-row">
+                      <span className="form-label">{t('settings.downloadMode')}</span>
+                      <div className="form-control theme-choice" role="radiogroup" aria-label={t('settings.downloadMode')}>
+                        <label>
+                          <input
+                            type="radio"
+                            name="dl-mode"
+                            checked={downloadMode === 'direct'}
+                            onChange={() => {
+                              setDownloadMode('direct')
+                              void window.cwb.setAppSettings({ downloadMode: 'direct' })
+                            }}
+                          />
+                          {t('settings.downloadDirect')}
+                        </label>
+                        <label>
+                          <input
+                            type="radio"
+                            name="dl-mode"
+                            checked={downloadMode === 'ask'}
+                            onChange={() => {
+                              setDownloadMode('ask')
+                              void window.cwb.setAppSettings({ downloadMode: 'ask' })
+                            }}
+                          />
+                          {t('settings.downloadAsk')}
+                        </label>
+                      </div>
+                    </div>
+                    <div className="form-row form-row-check">
+                      <label className="settings-check">
+                        <input
+                          type="checkbox"
+                          checked={downloadPerConn}
+                          onChange={(e) => {
+                            setDownloadPerConn(e.target.checked)
+                            void window.cwb.setAppSettings({ downloadPerConnection: e.target.checked })
+                          }}
+                        />
+                        <span>{t('settings.downloadPerConn')}</span>
+                      </label>
+                      <p className="settings-field-hint">{t('settings.downloadPerConnHint')}</p>
                     </div>
                   </div>
-                  <div className="form-row">
-                    <span className="form-label">{t('settings.fontSizeAria')}</span>
-                    <div className="form-control">
-                      <input
-                        className="settings-num"
-                        type="number"
-                        aria-label={t('settings.fontSizeAria')}
-                        min={FONT_SIZE_MIN}
-                        max={FONT_SIZE_MAX}
-                        step={1}
-                        value={fontSizeInput}
-                        onChange={(e) => applyFontSize(e.target.value)}
-                      />
-                      <span className="hint-inline">
-                        {t('settings.fontSizeHint', { min: FONT_SIZE_MIN, max: FONT_SIZE_MAX })}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-
-                <p className="form-subtitle">{t('settings.startupTitle')}</p>
-                <div className="settings-form">
-                  <div className="form-row">
-                    <span className="form-label">{t('settings.closeBehaviorLabel')}</span>
-                    <div className="form-control theme-choice" role="radiogroup" aria-label={t('settings.closeBehaviorAria')}>
-                  <label>
-                    <input
-                      type="radio"
-                      name="close-behavior"
-                      checked={closeToTray}
-                      onChange={() => {
-                        setCloseToTray(true)
-                        void window.cwb.setAppSettings({ closeToTray: true })
-                      }}
-                    />
-                    {t('settings.closeToTray')}
-                  </label>
-                  <label>
-                    <input
-                      type="radio"
-                      name="close-behavior"
-                      checked={!closeToTray}
-                      onChange={() => {
-                        setCloseToTray(false)
-                        void window.cwb.setAppSettings({ closeToTray: false })
-                      }}
-                    />
-                    {t('settings.quitApp')}
-                  </label>
-                    </div>
-                  </div>
-                  <div className="form-row">
-                    <span className="form-label">{t('settings.launchAtLogin')}</span>
-                    <div className="form-control">
-<input
-                    type="checkbox"
-                    aria-label={t('settings.launchAtLogin')}
-                    checked={launchAtLogin}
-                    onChange={(e) => {
-                      setLaunchAtLogin(e.target.checked)
-                      void window.cwb.setAppSettings({ launchAtLogin: e.target.checked })
-                    }}
-                  />
-                      <span className="hint-inline">{t('settings.startupHint')}</span>
-                    </div>
-                  </div>
-                </div>
+                </section>
               </div>
             )}
-
-            {/* v2.0 文件传输（下载落位——确认单：目录/方式/按连接分档；仅本机作用域） */}
-            <p className="form-subtitle">{t('settings.sectionTransfers')}</p>
-            <div className="settings-form">
-              <div className="form-row">
-                <span className="form-label">{t('settings.downloadDir')}</span>
-                <div className="form-control">
-                  <input
-                    className="settings-input grow mono"
-                    type="text"
-                    aria-label={t('settings.downloadDir')}
-                    placeholder={t('settings.downloadDirHint')}
-                    value={downloadDir}
-                    onChange={(e) => {
-                      setDownloadDir(e.target.value)
-                      void window.cwb.setAppSettings({ downloadDir: e.target.value })
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn small"
-                    onClick={() =>
-                      void window.cwb.pickDirectory().then((d) => {
-                        if (d !== null) {
-                          setDownloadDir(d)
-                          void window.cwb.setAppSettings({ downloadDir: d })
-                        }
-                      })
-                    }
-                  >
-                    …
-                  </button>
-                </div>
-              </div>
-              <div className="form-row">
-                <span className="form-label">{t('settings.downloadMode')}</span>
-                <div className="form-control theme-choice" role="radiogroup" aria-label={t('settings.downloadMode')}>
-                  <label>
-                    <input
-                      type="radio"
-                      name="dl-mode"
-                      checked={downloadMode === 'direct'}
-                      onChange={() => {
-                        setDownloadMode('direct')
-                        void window.cwb.setAppSettings({ downloadMode: 'direct' })
-                      }}
-                    />
-                    {t('settings.downloadDirect')}
-                  </label>
-                  <label>
-                    <input
-                      type="radio"
-                      name="dl-mode"
-                      checked={downloadMode === 'ask'}
-                      onChange={() => {
-                        setDownloadMode('ask')
-                        void window.cwb.setAppSettings({ downloadMode: 'ask' })
-                      }}
-                    />
-                    {t('settings.downloadAsk')}
-                  </label>
-                </div>
-              </div>
-              <div className="form-row">
-                <span className="form-label">{t('settings.downloadPerConn')}</span>
-                <div className="form-control">
-                  <label style={{ color: 'var(--text-2)' }}>
-                    <input
-                      type="checkbox"
-                      aria-label={t('settings.downloadPerConn')}
-                      checked={downloadPerConn}
-                      onChange={(e) => {
-                        setDownloadPerConn(e.target.checked)
-                        void window.cwb.setAppSettings({ downloadPerConnection: e.target.checked })
-                      }}
-                    />
-                    <span className="hint-inline">{t('settings.downloadPerConnHint')}</span>
-                  </label>
-                </div>
-              </div>
-            </div>
 
             {/* v1.4 模型服务：provider 档案列表 + 新增/编辑表单 + 默认切换（参考 cc-switch）。
                 v1.7.0 作用域化：远程作用域读写 VM ~/.cwb/providers.json（providersCid 穿参） */}
@@ -1726,7 +1770,21 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
             {/* P3 Agent CLI：默认 agent / 平台 Auth 登录说明 / 原生模型面板入口 */}
             {activeSection === 'agents' && (
-              <AgentSettings isLocalScope={isLocalScope} connectionId={scopeCid} />
+              <AgentSettings
+                isLocalScope={isLocalScope}
+                connectionId={scopeCid}
+                onOpenSection={(id) => setActiveSection(id)}
+                providerState={providerState}
+                onProviderEdit={(p) => {
+                  openProviderJson(p)
+                  setActiveSection('providers')
+                }}
+                onProviderAdd={() => {
+                  startAddProvider()
+                  setActiveSection('providers')
+                }}
+                onDetectModels={() => setActiveSection('providers')}
+              />
             )}
 
             {/* v1.7.0 代理分类：本机=本地代理状态卡+自启（自 providers 迁出）；远程=VM 内置代理 */}
@@ -1804,9 +1862,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               <ServerSection cid={scopeCid!} />
             ))}
 
-            {/* v1.7.0 连接与自检（远程作用域首项；__new__ 伪作用域直接展开新建表单） */}
-            {activeSection === 'connections' && !isLocalScope && (
-              <ConnectionsSection initialEditId={initialEditConnectionId.current} startInAdd={scope === NEW_SCOPE} />
+            {/* v2.4.1：连接与自检只在本机作用域；远程作用域不再显示该入口 */}
+            {activeSection === 'connections' && isLocalScope && (
+              <ConnectionsSection initialEditId={initialEditConnectionId.current} />
             )}
 
                         {/* claude CLI：版本/路径/更新/安装（迁自 About） */}
@@ -1957,6 +2015,24 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 <div className="kv about-app-name">SSH Workbench</div>
                 <div className="kv">
                   {t('about.version', { version: APP_VERSION })}
+                  <button
+                    type="button"
+                    className="help-link"
+                    onClick={() => {
+                      setHelpOpen(true)
+                      setHelpText('')
+                      setHelpError('')
+                      void window.cwb
+                        .helpGet()
+                        .then((r) => {
+                          setHelpText(r.text)
+                          setHelpError(r.error ?? '')
+                        })
+                        .catch((err: unknown) => setHelpError(err instanceof Error ? err.message : String(err)))
+                    }}
+                  >
+                    {t('about.helpLink')}
+                  </button>
                   {BUILD_DATE !== '' && t('about.build', { date: BUILD_DATE })}
                 </div>
                 <div className="kv">
@@ -1967,10 +2043,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   {t('about.licenseTail')}
                 </div>
                 <div className="kv">{t('about.author')}</div>
-
-                {/* 上下文压缩/交接规则：简单文本独立栏位，与「最近更新」（CHANGELOG）同源口径 */}
-                <p className="section-title about-rules-title">{t('about.tokenRulesTitle')}</p>
-                <pre className="about-token-rules">{t('about.tokenRules')}</pre>
 
                 <p className="section-title about-update-title">{t('settings.appUpdateTitle')}</p>
                 {/* v1.2.1 自动升级开关（缺省开）：无需点按钮——下载就绪且无运行任务即自动重启升级 */}
@@ -2080,6 +2152,32 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </div>
+      {helpOpen && (
+        <div
+          className="dialog-overlay help-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setHelpOpen(false)
+          }}
+        >
+          <div className="dialog help-dialog" role="dialog" aria-modal="true" aria-label={t('about.helpTitle')}>
+            <p className="dialog-title">{t('about.helpTitle')}</p>
+            <div className="help-body">
+              {helpError !== '' ? (
+                <p className="inline-error">{helpError}</p>
+              ) : helpText === '' ? (
+                <p className="muted">{t('about.helpLoading')}</p>
+              ) : (
+                <pre className="help-markdown">{helpText}</pre>
+              )}
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="btn" onClick={() => setHelpOpen(false)}>
+                {t('about.helpClose')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -2094,7 +2192,7 @@ function LockedGate() {
   const scope = useAppStore((s) => s.settingsScope)
   const connections = useAppStore((s) => s.connections)
   const connectFlow = useAppStore((s) => s.connectFlow)
-  const cid = scope !== 'local' && scope !== NEW_SCOPE ? scope : undefined
+  const cid = scope !== 'local' ? scope : undefined
   const name = connections.find((c) => c.id === cid)?.name ?? ''
   return (
     <div className="scope-locked" data-testid="scope-locked">

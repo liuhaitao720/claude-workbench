@@ -33,6 +33,9 @@ linux:
 extraResources:
   - from: assets/icon.png
     to: icon.png
+  # v2.4.1 内置使用帮助：随版本发布，应用内只读展示（无需联网）
+  - from: docs/使用帮助.md
+    to: help/使用帮助.md
   # S7 cwb-server 交付包（npm run build:server 产出到 release/server-dist/）：
   # manifest.json + server-<v>.tgz（含 Linux 编译 node-pty——O6：tgz 绑定构建机 ABI，
   # 故 linux 包必须在 Linux 环境先跑 build:server 再打包）。win nsis/zip 与

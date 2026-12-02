@@ -15,6 +15,8 @@ import type {
   TaskUsageSnapshot,
   TransferItem
 } from '../../../shared/types'
+import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../../shared/context-window'
+import { isDeliverableFile } from '../../../shared/deliverable-files'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
@@ -41,9 +43,6 @@ export function computeXferPosBesideFiles(
   const maxHeight = Math.max(240, Math.min(filesRect.height, vh - top - 12))
   return { left, top: Math.max(8, top), maxHeight: Math.min(maxHeight, vh - Math.max(8, top) - 12) }
 }
-
-/** 4.4 内置模型窗口表：现行全系 200k */
-const MODEL_WINDOW = 200_000
 
 /**
  * CodeBuddy 积分余额（2026-12-01 官方文档核实）：CLI 无余额命令、无公开 API；
@@ -85,6 +84,28 @@ function readClearedFiles(taskId: string): ClearedFilesState {
   }
   return { at: 0, paths: [] }
 }
+/** R2：收工压缩提示的本地静默（确认/忽略后 30 分钟内不再出现） */
+const WRAPUP_DISMISS_KEY = 'cwb-wrapup-dismiss-v1'
+function readWrapupDismiss(taskId: string): number {
+  try {
+    const raw = window.localStorage.getItem(WRAPUP_DISMISS_KEY)
+    const map = (raw === null ? {} : JSON.parse(raw)) as Record<string, number>
+    return typeof map[taskId] === 'number' ? map[taskId]! : 0
+  } catch {
+    return 0
+  }
+}
+function writeWrapupDismiss(taskId: string, at: number): void {
+  try {
+    const raw = window.localStorage.getItem(WRAPUP_DISMISS_KEY)
+    const map = (raw === null ? {} : JSON.parse(raw)) as Record<string, number>
+    map[taskId] = at
+    window.localStorage.setItem(WRAPUP_DISMISS_KEY, JSON.stringify(map))
+  } catch {
+    /* 静默降级：本次会话内 state 仍生效 */
+  }
+}
+
 function writeClearedFiles(taskId: string, state: ClearedFilesState): void {
   try {
     const raw = window.localStorage.getItem(FILES_CLEARED_KEY)
@@ -96,15 +117,31 @@ function writeClearedFiles(taskId: string, state: ClearedFilesState): void {
   }
 }
 
+/** 撤销「清空记录」：删除本任务的清理标记，下次刷新即恢复显示旧交付物 */
+function resetClearedFiles(taskId: string): void {
+  try {
+    const raw = window.localStorage.getItem(FILES_CLEARED_KEY)
+    if (raw === null) return
+    const map = JSON.parse(raw) as Record<string, ClearedFilesState>
+    delete map[taskId]
+    window.localStorage.setItem(FILES_CLEARED_KEY, JSON.stringify(map))
+  } catch {
+    /* 静默降级 */
+  }
+}
+
 export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: boolean }): React.JSX.Element {
   const tr = useI18n()
   const localUsage = useAppStore((s) => s.usageByTask[task.id])
+  const contextWindow =
+    useAppStore((s) => s.uiSettings.contextWindowTokens) ?? DEFAULT_CONTEXT_WINDOW_TOKENS
   const fetchUsage = useAppStore((s) => s.fetchTaskUsage)
   const inject = useAppStore((s) => s.switchTaskModelInject)
   const restart = useAppStore((s) => s.switchTaskModelRestart)
   const [open, setOpen] = useState(false)
   const [detect, setDetect] = useState<ModelsDetectResult | null>(null)
   const [filesOpen, setFilesOpen] = useState(false)
+  const [wrapupAt, setWrapupAt] = useState(() => readWrapupDismiss(task.id))
   const [files, setFiles] = useState<DeliverablesResult | null>(null)
   const [sel, setSel] = useState('')
   const [copiedAt, setCopiedAt] = useState(0)
@@ -237,7 +274,10 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   }, [xferPopOpen, files])
 
   const tokens = usage?.tokens ?? null
-  const pct = tokens === null ? null : Math.min(100, Math.round((tokens / MODEL_WINDOW) * 100))
+  const pct = tokens === null ? null : Math.min(100, Math.round((tokens / contextWindow) * 100))
+  // R2：空闲且上下文 ≥40% 窗口时提醒收工压缩；确认/忽略后静默 30 分钟
+  const showWrapup =
+    usage?.idle === true && pct !== null && pct >= 40 && Date.now() - wrapupAt > 30 * 60_000
   /** 路径辅助（posix/win 双分隔符） */
   const dirOf = (p: string): string => {
     const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
@@ -328,13 +368,41 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
       </span>
     </div>
   )
+  // 2026-12-02 所有者指令：浮窗只展示输出类交付物（设计文档/打包文件）；源码与辅助脚本不展示。
+  // 两条数据源（清单 manifest + 会话写入兜底）同口径过滤，本机/远程一致。
+  const deliverableFiles = (files?.files ?? []).filter((f) => isDeliverableFile(f.path))
+  const deliverableWrites = (files?.sessionWrites ?? []).filter((p) => isDeliverableFile(p))
+  const hasRawFiles =
+    (files?.files?.length ?? 0) > 0 || (files?.sessionWrites?.length ?? 0) > 0
   // 2026-12-01 所有者反馈：交付清单/会话写入都要被「清空记录」过滤（mtime 晚于清理时间的才可见）
   const cleared = readClearedFiles(task.id)
-  const visibleFiles = (files?.files ?? []).filter((f) =>
-    f.mtimeMs === undefined ? !cleared.paths.includes(f.path) : f.mtimeMs > cleared.at
+  // 浮窗打开期间可能刚完成打包——提供刷新入口重新拉取（无需关开浮窗）
+  const reloadFiles = async (): Promise<void> => {
+    try {
+      setFiles(await window.cwb.deliverablesGet(task.id))
+    } catch {
+      /* 拉取失败保留上一次结果 */
+    }
+  }
+  // 窗口重新获得焦点时重拉一次：打包动作常在主进程/外部终端完成，
+  // 浮窗可能是在打包前打开的（旧构建里数据不更新，看起来「依然没有」）。
+  useEffect(() => {
+    if (!filesOpen) return
+    const onFocus = (): void => {
+      void reloadFiles()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [filesOpen, task.id])
+
+  // v2.4.4 修复：清空只隐藏「清空时确实可见」的路径；清空后首次出现的新文件
+  // （如刚升级才被自动发现的旧打包件，mtime 早于清空时间）不得被时间点永久过滤。
+  // 已记录路径仅在 mtime 晚于清空时间（被重新生成）时重新可见。
+  const visibleFiles = deliverableFiles.filter((f) =>
+    !cleared.paths.includes(f.path) || (f.mtimeMs !== undefined && f.mtimeMs > cleared.at)
   )
   // 代理未维护清单时，会话写入的文件也要可见（与清单去重、且同样受清空过滤）
-  const swRows = (files?.sessionWrites ?? []).filter(
+  const swRows = deliverableWrites.filter(
     (p) => !cleared.paths.includes(p) && !visibleFiles.some((f) => f.path === p)
   )
 
@@ -378,6 +446,28 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
             {/* 2026-12-01 所有者指令：标题栏右侧「清空记录」——清掉已结束的传输记录（进行中保留） */}
             <div className="term-files-headbar">
               <span className="term-files-head">{tr('term.filesTitle')}</span>
+              <button
+                type="button"
+                className="btn small"
+                data-testid="refresh-files"
+                onClick={() => void reloadFiles()}
+              >
+                {tr('term.filesRefresh')}
+              </button>
+              {/* 2026-12-02：「清空记录」后若又有新文件，空态不再出现，撤销入口会消失——常驻标题栏 */}
+              {cleared.at > 0 && (
+                <button
+                  type="button"
+                  className="btn small"
+                  data-testid="undo-clear-files-header"
+                  onClick={() => {
+                    resetClearedFiles(task.id)
+                    void reloadFiles()
+                  }}
+                >
+                  {tr('term.filesUndoClear')}
+                </button>
+              )}
               {/* 2026-12-01 所有者反馈「依然没有清空记录的按钮」：按钮常显，不再依赖当前是否有记录 */}
               <button
                 type="button"
@@ -386,8 +476,8 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                 onClick={() => {
                   // 清空浮层全部记录：交付清单 + 会话写入 + 已结束的传输记录（进行中/排队保留）
                   const paths = [
-                    ...(files?.files ?? []).map((f) => f.path),
-                    ...(files?.sessionWrites ?? [])
+                    ...deliverableFiles.map((f) => f.path),
+                    ...deliverableWrites
                   ]
                   writeClearedFiles(task.id, { at: Date.now(), paths: [...new Set(paths)] })
                   setFiles((prev) =>
@@ -404,7 +494,32 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
             </div>
             {files === null && <span className="term-files-empty">…</span>}
             {files !== null && visibleFiles.length === 0 && swRows.length === 0 && (
-              <span className="term-files-empty">{tr('term.filesEmpty')}</span>
+              <span className="term-files-empty">
+                {cleared.at > 0 ? (
+                  <>
+                    {tr('term.filesClearedHint')}{' '}
+                    <button
+                      type="button"
+                      className="btn small"
+                      data-testid="undo-clear-files"
+                      onClick={() => {
+                        resetClearedFiles(task.id)
+                        void reloadFiles()
+                      }}
+                    >
+                      {tr('term.filesUndoClear')}
+                    </button>
+                  </>
+                ) : hasRawFiles ? (
+                  tr('term.filesFiltered', {
+                    files: files?.files?.length ?? 0,
+                    writes: files?.sessionWrites?.length ?? 0,
+                    cwd: task.cwd
+                  })
+                ) : (
+                  tr('term.filesEmpty', { cwd: task.cwd })
+                )}
+              </span>
             )}
             {visibleFiles.map((f) => fileRow(f.path, f.label, 'deliverable-row'))}
             {swRows.length > 0 && (
@@ -470,6 +585,24 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
           </div>
         )}
       </span>
+      {showWrapup && (
+        <button
+          type="button"
+          className="ctx-btn wrapup-btn"
+          data-testid="wrapup-compact-btn"
+          title={tr('term.wrapupTip')}
+          aria-label={tr('term.wrapupTip')}
+          onClick={() => {
+            void window.cwb.wrapupCompact(task.id)
+            const at = Date.now()
+            setWrapupAt(at)
+            writeWrapupDismiss(task.id, at)
+          }}
+        >
+          <Icon name="refresh" size={12} />
+          {tr('term.wrapupCompact')}
+        </button>
+      )}
       <span style={{ position: 'relative', display: 'inline-flex', gap: 6 }}>
         {/* 2026-12-01 所有者指令：按钮名=当前模型；当前值显示在按钮之后；
             4 档直接加载 provider 配置的 slotModels；下拉手动切换按钮=「切换」 */}
@@ -631,7 +764,9 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
             <i style={{ width: `${pct ?? 0}%` }} />
           </span>
           <span className="occ-text" data-testid="usage-text">
-            {pct === null ? '—' : `${pct}% · ${Math.round((tokens ?? 0) / 1000)}k/${MODEL_WINDOW / 1000}k`}
+            {pct === null
+              ? '—'
+              : `${pct}% · ${Math.round((tokens ?? 0) / 1000)}k/${Math.round(contextWindow / 1000)}k`}
           </span>
         </>
       )}

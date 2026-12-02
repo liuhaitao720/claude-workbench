@@ -16,6 +16,7 @@ afterEach(() => {
   window.localStorage.removeItem('cwb-files-cleared-v1')
   useAppStore.setState({
     usageByTask: {},
+    uiSettings: {},
     activeTaskId: null,
     openTaskIds: [],
     tasks: [],
@@ -51,6 +52,28 @@ describe('第 2 步 W4+ 任务终端上下文条（确认单 4.1–4.4；v2.11 �
     expect(screen.getByTestId('current-model').textContent).toBe('claude-sonnet')
     expect(screen.getByTestId('usage-text').textContent).toContain('62%')
     expect(screen.getByTestId('usage-text').textContent).toContain('124k/200k')
+  })
+
+  it('占用条按配置的窗口计算：1M 窗口下 124k 显示 12% 且分母为 1000k', async () => {
+    installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })],
+      appSettings: { contextWindowTokens: 1_000_000 }
+    })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] })
+    })
+    await screen.findByTestId('task-ctxbar')
+    await waitFor(() => expect(useAppStore.getState().uiSettings.contextWindowTokens).toBe(1_000_000))
+    act(() => {
+      useAppStore.setState({
+        usageByTask: { t1: { tokens: 124_000, model: 'claude-sonnet' } }
+      })
+    })
+    expect(await screen.findByTestId('usage-text')).toBeDefined()
+    expect(screen.getByTestId('usage-text').textContent).toContain('124k/1000k')
+    expect(screen.getByTestId('usage-text').textContent).toContain('12%')
   })
 
   it('当前模型缺实测时回退任务固定模型', async () => {
@@ -183,6 +206,42 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     await waitFor(() => expect(screen.getByText(/deliverables\.json/)).toBeDefined())
   })
 
+  // 2026-12-02 所有者指令：交付浮窗只展示设计文档/打包文件，源码与辅助脚本一律不展示
+  it('过滤源码与辅助脚本：清单和会话写入都只留下设计文档/打包文件', async () => {
+    const api = mountLocalTask()
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [
+        { path: 'D:\\proj-1\\docs\\方案.md' },
+        { path: 'D:\\proj-1\\dist\\app.zip' },
+        { path: 'D:\\proj-1\\src\\main.ts' }
+      ],
+      remote: false,
+      sessionWrites: [
+        'D:\\proj-1\\design\\preview.html',
+        'D:\\proj-1\\tools\\build.sh',
+        'D:\\proj-1\\package.json'
+      ]
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getAllByTestId('deliverable-row')).toHaveLength(2))
+    expect(screen.getAllByTestId('session-write-row')).toHaveLength(1)
+    expect(screen.getByTestId('session-write-row').textContent).toContain('preview.html')
+    expect(screen.queryByText(/main\.ts/)).toBeNull()
+    expect(screen.queryByText(/build\.sh/)).toBeNull()
+    expect(screen.queryByText(/package\.json/)).toBeNull()
+  })
+
+  it('清单全是源码时显示过滤提示，而非误报「无交付清单」', async () => {
+    const api = mountLocalTask()
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: 'D:\\proj-1\\src\\main.ts' }],
+      remote: false
+    })
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByText(/仅显示设计文档与打包文件/)).toBeDefined())
+    expect(screen.queryByTestId('deliverable-row')).toBeNull()
+  })
+
   // 2026-12-01 所有者反馈：代理只输出文件、未维护清单时，会话写入的文件也要可见
   it('会话写入：清单为空时列出本次会话写入的文件（本机打开动作）', async () => {
     const api = mountLocalTask()
@@ -210,13 +269,13 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     vi.mocked(api.deliverablesGet).mockResolvedValue({
       files: [{ path: 'D:\\proj-1\\dist\\app.zip' }],
       remote: false,
-      sessionWrites: ['D:\\proj-1\\dist\\app.zip', 'D:\\proj-1\\src\\new.ts']
+      sessionWrites: ['D:\\proj-1\\dist\\app.zip', 'D:\\proj-1\\docs\\new.md']
     })
     fireEvent.click(await screen.findByTestId('files-btn'))
     await waitFor(() => expect(screen.getByTestId('session-write-row')).toBeDefined())
     const swRows = screen.getAllByTestId('session-write-row')
     expect(swRows).toHaveLength(1)
-    expect(swRows[0]!.textContent).toContain('new.ts')
+    expect(swRows[0]!.textContent).toContain('new.md')
   })
 
   it('复制路径：出现「已复制」提示并在 2s 后自动隐藏', async () => {
@@ -313,7 +372,7 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
         { path: 'D:\\proj-1\\release\\a.zip', mtimeMs: 1_000_000 },
         { path: 'D:\\proj-1\\release\\b.md', mtimeMs: 1_000_000 }
       ],
-      sessionWrites: ['D:\\proj-1\\src\\c.ts'],
+      sessionWrites: ['D:\\proj-1\\docs\\c.md'],
       remote: false
     })
     render(<App />)
@@ -333,6 +392,38 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     await waitFor(() => expect(api.deliverablesGet).toHaveBeenCalledTimes(2))
     expect(screen.queryByTestId('deliverable-row')).toBeNull()
     expect(screen.queryByTestId('session-write-row')).toBeNull()
+  })
+
+  // v2.4.4 回归：升级后才被自动发现的旧打包件（mtime 早于清空点、但清空时不在列表里）
+  // 不得被时间点过滤永久隐藏——这正是用户「文件区只剩一条 CHANGELOG.md」的根因。
+  it('清空后首次出现的新文件（mtime 早于清理点）仍可见', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValueOnce({
+      files: [{ path: 'D:\\proj-1\\release\\old.zip', mtimeMs: 1_000_000 }],
+      sessionWrites: [],
+      remote: false
+    })
+    render(<App />)
+    act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    // 清空时列表里只有 old.zip
+    fireEvent.click(screen.getByTestId('clear-records'))
+    expect(screen.queryByTestId('deliverable-row')).toBeNull()
+
+    // 重开：新出现一个 mtime 早于清空点、但清空时不可见的文件（升级后自动发现的旧打包件）
+    vi.mocked(api.deliverablesGet).mockResolvedValueOnce({
+      files: [{ path: 'D:\\proj-1\\release\\newly-discovered.zip', mtimeMs: 900_000 }],
+      sessionWrites: [],
+      remote: false
+    })
+    fireEvent.click(screen.getByTestId('files-btn'))
+    fireEvent.click(screen.getByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    expect(screen.getByTestId('deliverable-row').textContent).toContain('newly-discovered.zip')
   })
 
   it('清空后新生成的文件（mtime 晚于清理点）仍可见', async () => {
@@ -461,6 +552,25 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     expect(screen.getByTestId('session-write-row').textContent).toContain('codebuddy-out.md')
   })
 
+  // R2：任务条收工压缩提示（空闲且 ≥40% 窗口；确认后静默 30 分钟）
+  it('收工前压缩：空闲且占用 50% 时显示，点击注入并静默', async () => {
+    window.localStorage.removeItem('cwb-wrapup-dismiss-v1')
+    const api = mountLocalTask()
+    vi.mocked(api.taskUsageGet).mockResolvedValue({ tokens: 100_000, model: 'm', idle: true })
+    await waitFor(() => expect(screen.getByTestId('wrapup-compact-btn')).toBeDefined())
+    fireEvent.click(screen.getByTestId('wrapup-compact-btn'))
+    expect(api.wrapupCompact).toHaveBeenCalledWith('t1')
+    expect(screen.queryByTestId('wrapup-compact-btn')).toBeNull()
+  })
+
+  it('忙碌或低占用时不显示收工压缩', async () => {
+    window.localStorage.removeItem('cwb-wrapup-dismiss-v1')
+    const api = mountLocalTask()
+    vi.mocked(api.taskUsageGet).mockResolvedValue({ tokens: 100_000, model: 'm', idle: false })
+    await waitFor(() => expect(screen.getByTestId('usage-text').textContent).toContain('50%'))
+    expect(screen.queryByTestId('wrapup-compact-btn')).toBeNull()
+  })
+
   it('下载启动失败（主进程返回 null）：留失败记录', async () => {
     const api = installCwbMock({
       projects: [pRemote],
@@ -486,4 +596,78 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
   })
 })
 
+})
+
+// 2026-12-02：浮窗无记录时给出刷新与撤销清空入口
+describe('交付物浮窗：刷新与撤销清空', () => {
+  it('刷新按钮重新拉取交付物（不必关开浮窗）', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValueOnce({ files: [], sessionWrites: [], remote: false })
+    render(<App />)
+    act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('refresh-files')).toBeDefined())
+    vi.mocked(api.deliverablesGet).mockResolvedValueOnce({
+      files: [{ path: 'D:\\proj-1\\release\\new.zip', mtimeMs: Date.now() }],
+      sessionWrites: [],
+      remote: false
+    })
+    fireEvent.click(screen.getByTestId('refresh-files'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    expect(screen.getByTestId('deliverable-row').textContent).toContain('new.zip')
+  })
+
+  it('清空后显示「撤销清空」，点击恢复旧记录', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: 'D:\\proj-1\\release\\a.zip', mtimeMs: 1_000_000 }],
+      sessionWrites: [],
+      remote: false
+    })
+    render(<App />)
+    act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    fireEvent.click(screen.getByTestId('clear-records'))
+    await waitFor(() => expect(screen.getByTestId('undo-clear-files')).toBeDefined())
+    fireEvent.click(screen.getByTestId('undo-clear-files'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    expect(screen.getByTestId('deliverable-row').textContent).toContain('a.zip')
+  })
+
+  it('清空后又有新文件时，「撤销清空」仍在标题栏可达并恢复旧交付物', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+    })
+    const oldFile = { path: 'D:\\\\proj-1\\\\release\\\\old.zip', mtimeMs: 1_000_000 }
+    const newFile = { path: 'D:\\\\proj-1\\\\release\\\\new.zip', mtimeMs: Date.now() + 60_000 }
+    let current: typeof oldFile[] = [oldFile]
+    vi.mocked(api.deliverablesGet).mockImplementation(async () => ({
+      files: current,
+      sessionWrites: [],
+      remote: false
+    }))
+    render(<App />)
+    act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row').textContent).toContain('old.zip'))
+    fireEvent.click(screen.getByTestId('clear-records'))
+    await waitFor(() => expect(screen.getByTestId('undo-clear-files-header')).toBeDefined())
+    // 清空后出现新文件：空态消失，但标题栏撤销入口仍必须可达
+    current = [newFile]
+    fireEvent.click(screen.getByTestId('refresh-files'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row').textContent).toContain('new.zip'))
+    expect(screen.getByTestId('undo-clear-files-header')).toBeDefined()
+    current = [oldFile, newFile]
+    fireEvent.click(screen.getByTestId('undo-clear-files-header'))
+    await waitFor(() => expect(screen.getAllByTestId('deliverable-row')).toHaveLength(2))
+    expect(screen.getAllByTestId('deliverable-row').some((r) => r.textContent?.includes('old.zip'))).toBe(true)
+  })
 })

@@ -16,6 +16,7 @@ import { ProjectTree } from './ProjectTree'
 import { RemoteProjectDialog } from './RemoteProjectDialog'
 import { focusActiveTerminal } from './TerminalPanel'
 import { TaskStatusDot } from './TaskStatusDot'
+import { AgentLogo } from './AgentLogo'
 
 /** 「最近」区块条数（S6-C）：跨项目按 lastActiveAt 取前 N */
 // 2026-12-01 所有者指令（对照设计稿 4.7）：顶部「当前工作」——运行中置顶（等待答复优先）、
@@ -454,7 +455,7 @@ export function ProjectSidebar() {
                           aria-label={t('tree.agentBadgeTitle', { name: agentLabel })}
                           title={t('tree.agentBadgeTitle', { name: agentLabel })}
                         >
-                          {agentLabel}
+                          <AgentLogo agentId={agentId} size={12} />
                         </span>
                         <span className="recent-project">{project.name}</span>
                       </button>

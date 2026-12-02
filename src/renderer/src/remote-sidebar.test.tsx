@@ -508,9 +508,8 @@ describe('设置中心「远程连接」分类', () => {
     const api = await renderApp()
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0] as HTMLElement)
     await screen.findByRole('dialog', { name: '设置' })
-    // v1.7.0：作用域化——「远程连接」rail 分类已随作用域重设计移除；切到 c1 作用域
-    // （重置效应落「连接与自检」，等价旧导航终点）
-    fireEvent.click(screen.getByTestId('scope-tab-c1'))
+    // v2.4.1：连接与自检只在本机作用域
+    fireEvent.click(within(screen.getByRole('dialog', { name: '设置' })).getByRole('button', { name: '连接与自检' }))
     const section = (await screen.findByText('新增连接')).closest('.dialog-section') as HTMLElement
     return { api, section }
   }
@@ -541,20 +540,24 @@ describe('设置中心「远程连接」分类', () => {
   })
 
   // v1.7.2：连接与自检页自带连接入口（用户实测——此前要到 CLI 锁定页才有连接按钮）
-  it('连接与自检页：当前作用域状态卡常驻——离线显「连接」点击调 connectConnection；已连接显「断开」', async () => {
+  it('连接与自检页（本机）：档案行提供连接/断开——离线显「连接」调 connectConnection；已连接显「断开」', async () => {
     const api = await renderApp()
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0] as HTMLElement)
-    await screen.findByRole('dialog', { name: '设置' })
-    fireEvent.click(screen.getByTestId('scope-tab-c1'))
-    const card = await screen.findByTestId('conn-scope-card')
-    const connectBtn = within(card).getByRole('button', { name: '连接' })
-    fireEvent.click(connectBtn)
+    const dialog = await screen.findByRole('dialog', { name: '设置' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '连接与自检' }))
+    await waitFor(() =>
+      expect(document.querySelector('.conn-list [data-connection-id="c1"]')).not.toBeNull()
+    )
+    const row = document.querySelector('.conn-list [data-connection-id="c1"]') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: '连接' }))
     await waitFor(() => expect(api.connectConnection).toHaveBeenCalledWith('c1'))
     // 已连接态 → 按钮翻转为断开
     act(() => {
       useAppStore.setState({ connectionStates: { c1: { state: 'connected' } } })
     })
-    expect(await within(screen.getByTestId('conn-scope-card')).findByRole('button', { name: '断开' })).toBeDefined()
+    await waitFor(() =>
+      expect(within(row).getByRole('button', { name: '断开' })).toBeDefined()
+    )
   })
 
   // 回归（password 契约 bug）：明文密码必须走一次性 password 字段——
@@ -589,7 +592,7 @@ describe('设置中心「远程连接」分类', () => {
     })
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0] as HTMLElement)
     const dialog = await screen.findByRole('dialog', { name: '设置' })
-    fireEvent.click(screen.getByTestId('scope-tab-c1')) // v1.7.0 作用域化导航
+    fireEvent.click(within(dialog).getByRole('button', { name: '连接与自检' })) // v2.4.1：仅本机作用域
     // 编辑既有档案 c1 → 测试按钮可用
     fireEvent.click(await within(dialog).findByRole('button', { name: '编辑' }))
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }))
@@ -618,7 +621,7 @@ describe('设置中心「远程连接」分类', () => {
     })
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0] as HTMLElement)
     const dialog = await screen.findByRole('dialog', { name: '设置' })
-    fireEvent.click(screen.getByTestId('scope-tab-c1')) // v1.7.0 作用域化导航
+    fireEvent.click(within(dialog).getByRole('button', { name: '连接与自检' })) // v2.4.1：仅本机作用域
     fireEvent.click(await within(dialog).findByRole('button', { name: '编辑' }))
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }))
     const result = await screen.findByTestId('conn-test-result')
@@ -642,7 +645,7 @@ describe('设置中心「远程连接」分类', () => {
       // 确认锁定后的重测走默认（全通过清单）
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0] as HTMLElement)
     const dialog = await screen.findByRole('dialog', { name: '设置' })
-    fireEvent.click(screen.getByTestId('scope-tab-c1')) // v1.7.0 作用域化导航
+    fireEvent.click(within(dialog).getByRole('button', { name: '连接与自检' })) // v2.4.1：仅本机作用域
     fireEvent.click(await within(dialog).findByRole('button', { name: '编辑' }))
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }))
     const result = await screen.findByTestId('conn-test-result')
@@ -669,7 +672,7 @@ describe('设置中心「远程连接」分类', () => {
     })
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0] as HTMLElement)
     const dialog = await screen.findByRole('dialog', { name: '设置' })
-    fireEvent.click(screen.getByTestId('scope-tab-c1')) // v1.7.0 作用域化导航
+    fireEvent.click(within(dialog).getByRole('button', { name: '连接与自检' })) // v2.4.1：仅本机作用域
     fireEvent.click(await within(dialog).findByRole('button', { name: '编辑' }))
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }))
     const result = await screen.findByTestId('conn-test-result')
@@ -685,7 +688,7 @@ describe('设置中心「远程连接」分类', () => {
     const api = await renderApp()
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0] as HTMLElement)
     const dialog = await screen.findByRole('dialog', { name: '设置' })
-    fireEvent.click(screen.getByTestId('scope-tab-c1')) // v1.7.0 作用域化导航
+    fireEvent.click(within(dialog).getByRole('button', { name: '连接与自检' })) // v2.4.1：仅本机作用域
     fireEvent.click(await within(dialog).findByRole('button', { name: '编辑' }))
     const form = screen.getByRole('form', { name: '远程连接' })
     fireEvent.change(within(form).getByLabelText('私钥路径'), {
@@ -832,7 +835,7 @@ describe('设置中心「远程连接」分类', () => {
     await renderApp()
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0] as HTMLElement)
     const dialog = await screen.findByRole('dialog', { name: '设置' })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'claude CLI' }))
+    act(() => useAppStore.getState().openSettings('cli'))
     expect(
       await within(dialog).findByText(/远程任务使用 VM 内的 claude CLI/)
     ).toBeDefined()
@@ -849,7 +852,7 @@ describe('设置中心「远程连接」分类', () => {
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0] as HTMLElement)
     await screen.findByRole('dialog', { name: '设置' })
     fireEvent.click(screen.getByTestId('scope-tab-c1'))
-    fireEvent.click(screen.getByRole('button', { name: 'claude CLI' }))
+    act(() => useAppStore.setState({ settingsOpenSection: 'cli' }))
     const source = await screen.findByTestId('cli-remote-source')
     expect(source.textContent).toContain('VM')
     expect(source.textContent).toContain(conn.name)

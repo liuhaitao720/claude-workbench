@@ -670,25 +670,27 @@ describe('零项目引导卡（6.7）', () => {
     await waitFor(() => expect(screen.queryByTestId('empty-guide')).toBeNull())
   })
 
-  it('「连接远程服务器」→ 设置中心的「连接与自检」，新建连接表单直接展开', async () => {
+  it('「连接远程服务器」→ 本机作用域的「连接与自检」，可从页面内新增连接', async () => {
     await mountApp()
     fireEvent.click(connectButton())
     const s = useAppStore.getState()
     expect(s.settingsOpen).toBe(true)
     expect(s.settingsOpenSection).toBe('connections')
-    // 该分类只在远程作用域可见（本机作用域下会被重置效应弹回通用）：零连接时落到「＋新建」伪作用域
-    expect(s.settingsScope).toBe('__new__')
+    // v2.4.1：连接与自检只在本机作用域，不再有「＋新建」伪作用域
+    expect(s.settingsScope).toBe('local')
     const dialog = screen.getByRole('dialog', { name: '设置' })
     expect(within(dialog).getByRole('button', { name: '连接与自检' }).getAttribute('aria-current')).toBe(
       'true'
     )
+    expect(within(dialog).queryByRole('form', { name: '远程连接' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: '新增连接' }))
     expect(within(dialog).getByRole('form', { name: '远程连接' })).toBeTruthy()
   })
 
-  it('设置关闭后作用域还原：之后从 ⚙ 打开仍是本机分类，不被「＋新建」伪作用域带偏', async () => {
+  it('设置关闭后仍在本机作用域：之后从 ⚙ 打开回到通用分类', async () => {
     await mountApp()
     fireEvent.click(connectButton())
-    expect(useAppStore.getState().settingsScope).toBe('__new__')
+    expect(useAppStore.getState().settingsScope).toBe('local')
     fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).toBeNull())
     expect(useAppStore.getState().settingsScope).toBe('local')

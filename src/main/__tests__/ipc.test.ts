@@ -125,6 +125,7 @@ vi.mock('../pty-manager', async (importOriginal) => {
 })
 
 import { createAppContext, isSafeExternalUrl, registerIpcHandlers, type AppContext } from '../ipc'
+import { inputDraft } from '../input-draft'
 import { RemotePtyHub, RemotePtyManager } from '../remote-pty'
 import type { ConnectionManager } from '../ssh/connection-manager'
 import { CliRunner } from '../cli-runner'
@@ -263,6 +264,27 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
     expect(await invoke<boolean>(IpcChannels.ShellOpenExternal, 'javascript:alert(1)')).toBe(false)
     expect(await invoke<boolean>(IpcChannels.ShellOpenExternal, 'not a url')).toBe(false)
     expect(h.openExternalCalls).toHaveLength(1) // 拒绝路径不触系统浏览器
+  })
+
+  it('DeliverablesGet：自动发现构建输出（Bash/electron-builder 产出的包，不经 Write/Edit 也无清单）', async () => {
+    const projDir = join(h.tempDir, 'work', 'artifacts')
+    mkdirSync(join(projDir, 'release'), { recursive: true })
+    mkdirSync(join(projDir, 'src'), { recursive: true })
+    writeFileSync(join(projDir, 'release', 'app-2.4.1.zip'), 'zip')
+    writeFileSync(join(projDir, 'release', 'app_2.4.1_amd64.deb'), 'deb')
+    writeFileSync(join(projDir, 'src', 'main.ts'), 'source')
+    const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, projDir)
+    const task = await invoke<TaskRecord>(IpcChannels.TasksCreate, proj.id, '打包', {
+      isolation: 'shared'
+    })
+    const r = await invoke<{ files: Array<{ path: string; label?: string }>; sessionWrites: string[] }>(
+      IpcChannels.DeliverablesGet,
+      task.id
+    )
+    expect(r.files.map((f) => f.path).sort()).toEqual(
+      [join(projDir, 'release', 'app-2.4.1.zip'), join(projDir, 'release', 'app_2.4.1_amd64.deb')].sort()
+    )
+    expect(r.files.some((f) => f.path.endsWith('main.ts'))).toBe(false)
   })
 
   it('createTask(shared)：新会话参数、cwd=项目根、running 落档并广播 TaskUpdate', async () => {
@@ -436,6 +458,20 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
     expect(h.ctx?.smokeReports).toEqual([])
     fire(IpcChannels.SmokeReport, 'payload')
     expect(h.ctx?.smokeReports).toEqual(['payload'])
+  })
+
+  it('PtyWrite 维护输入草稿：未提交时 hasDraft=true，回车/Ctrl+C 清空；方向键不误清（v2.4.0 注入闸门数据源）', () => {
+    inputDraft.clear('t-draft')
+    fire(IpcChannels.PtyWrite, 't-draft', '正在写需求')
+    expect(inputDraft.hasDraft('t-draft')).toBe(true)
+    // 方向键是转义序列，不代表提交
+    fire(IpcChannels.PtyWrite, 't-draft', '\x1b[A')
+    expect(inputDraft.hasDraft('t-draft')).toBe(true)
+    fire(IpcChannels.PtyWrite, 't-draft', '\r')
+    expect(inputDraft.hasDraft('t-draft')).toBe(false)
+    fire(IpcChannels.PtyWrite, 't-draft', '还没写完')
+    fire(IpcChannels.PtyWrite, 't-draft', '\x03')
+    expect(inputDraft.hasDraft('t-draft')).toBe(false)
   })
 
   it('removeProject：其任务被停止并删记录，项目记录删除', async () => {

@@ -4,6 +4,7 @@
  * 相对路径按任务 cwd 解析。由代理/流程在收口时维护（本文件只读）。
  */
 import { isAbsolute, join } from 'node:path'
+import { isDeliverableFile } from '../shared/deliverable-files'
 
 export interface DeliverableItem {
   path: string
@@ -63,4 +64,34 @@ export function parseDeliverables(
  */
 export function sortByMtimeDesc<T>(items: T[], mtimeOf: (t: T) => number): T[] {
   return [...items].sort((a, b) => mtimeOf(b) - mtimeOf(a))
+}
+
+/**
+ * 2026-12-02 所有者反馈：CodeBuddy 经 Bash/electron-builder 产出的打包件不写
+ * Write/Edit 工具记录，故不会进 sessionWrites；清单又需手工维护。浮窗改为自动
+ * 发现任务目录下常见构建输出目录的顶层文件（agent 无关），与清单/会话写入合并。
+ * 只读顶层、不递归，避免 unpacked 目录里的 .js/.node 等噪音混入。
+ */
+export const DELIVERABLE_OUTPUT_DIRS = [
+  'release',
+  'dist',
+  'build',
+  'out',
+  'artifacts',
+  'packages'
+] as const
+
+export function discoverOutputArtifacts(
+  cwd: string,
+  mode: 'posix' | 'platform',
+  entriesByDir: Readonly<Record<string, ReadonlyArray<{ name: string; isDir: boolean }>>>
+): DeliverableItem[] {
+  const out: DeliverableItem[] = []
+  for (const dir of DELIVERABLE_OUTPUT_DIRS) {
+    for (const e of entriesByDir[dir] ?? []) {
+      if (e.isDir || !isDeliverableFile(e.name)) continue
+      out.push({ path: resolvePath(`${dir}/${e.name}`, cwd, mode) })
+    }
+  }
+  return out
 }

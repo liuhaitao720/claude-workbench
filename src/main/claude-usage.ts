@@ -7,6 +7,7 @@ import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import type { AgentUsageSnapshot } from '../shared/types'
+import { usageSampleKey } from '../shared/usage-sample-key'
 
 /** claude 会话目录编码：非字母数字一律 '-'（与 ~/.claude/projects 实际命名一致） */
 export function sessionFileFor(cwd: string, sessionId: string): string {
@@ -31,7 +32,10 @@ export function parseClaudeUsageLine(line: string): AgentUsageSnapshot | null {
   if (line === '' || !line.includes('"usage"')) return null
   try {
     const o = JSON.parse(line) as {
+      requestRef?: string
+      uuid?: string
       message?: {
+        id?: string
         model?: string
         usage?: {
           input_tokens?: number
@@ -44,7 +48,12 @@ export function parseClaudeUsageLine(line: string): AgentUsageSnapshot | null {
     if (u === undefined) return null
     const tokens =
       (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0)
-    return { tokens, model: o.message?.model ?? null }
+    // 同一 message.id 会按 apiBlockIndex 写多条 usage 完全相同的行——按 msgId 去重
+    return {
+      tokens,
+      model: o.message?.model ?? null,
+      sampleKey: usageSampleKey(line, o.message?.id, o.requestRef, o.uuid)
+    }
   } catch {
     // 半行/坏行跳过继续逆扫
     return null

@@ -12,6 +12,7 @@ import { SurfaceBoundary } from './ErrorBoundary'
 import { SidebarMenu } from './SidebarMenu'
 import { Icon } from './icons'
 import { TaskStatusDot } from './TaskStatusDot'
+import { AgentLogo } from './AgentLogo'
 import { connStateText } from './statusVisual'
 import '../styles/tabbar-shell.css'
 
@@ -496,6 +497,14 @@ function TaskTab({
   const projectName = projects.find((p) => p.id === task.projectId)?.name
   const hasProject = projectName !== undefined && projectName !== ''
   const fullTitle = hasProject && projectName !== undefined ? `${projectName}-${task.name}` : task.name
+  // agent logo 紧贴项目名之前；完整类型名进 title，读屏仍由 tab 的 aria-label 承担
+  const agentId = task.agentId ?? 'claude'
+  const agentLabel =
+    agentId === 'claude'
+      ? tr('tree.agentClaude')
+      : agentId === 'codebuddy'
+        ? tr('tree.agentCodebuddy')
+        : agentId
   const className = ['tab', 'task-tab', selected ? 'active' : '', awaiting ? 'awaiting' : '']
     .filter((c) => c !== '')
     .join(' ')
@@ -516,6 +525,13 @@ function TaskTab({
       {awaiting && <span className="tab-await-bar" aria-hidden="true" />}
       <TaskStatusDot task={task} />
       <span className="tab-name">
+        <AgentLogo
+          agentId={agentId}
+          size={13}
+          className="tab-agent-logo"
+          data-testid="tab-agent-logo"
+          title={tr('tree.agentBadgeTitle', { name: agentLabel })}
+        />
         {showProject && hasProject && projectName !== undefined ? (
           <>
             <span className="tab-proj">{projectName}</span>

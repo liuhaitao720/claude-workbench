@@ -475,6 +475,27 @@ describe('3.1：两级标题（单行：项目名弱化 + 任务名）', () => {
     expect(tab.textContent).not.toContain('Alpha-一')
   })
 
+  it('任务 tab 在项目名之前显示 agent logo；完整类型名进 title', () => {
+    useAppStore.setState({
+      projects: [pAlpha],
+      tasks: [
+        running('t1', 'pa', '一'),
+        makeTask({ id: 't2', projectId: 'pa', name: '二', status: 'running', agentId: 'codebuddy' })
+      ],
+      openTaskIds: ['t1', 't2'],
+      activeTaskId: 't1'
+    })
+    render(<TabBar />)
+    const a = taskTab('t1').querySelector('[data-testid="tab-agent-logo"]') as SVGElement
+    const b = taskTab('t2').querySelector('[data-testid="tab-agent-logo"]') as SVGElement
+    expect(a.querySelector('path')?.getAttribute('fill')).toBe('#d97757')
+    expect(b.querySelector('path')?.getAttribute('fill')).toBe('#00BC90')
+    expect(b.getAttribute('title')).toContain('codebuddy')
+    const name = taskTab('t1').querySelector('.tab-name') as HTMLElement
+    expect(name.firstElementChild?.getAttribute('data-testid')).toBe('tab-agent-logo')
+    expect(name.children[1]?.className).toBe('tab-proj')
+  })
+
   it('title 始终是完整的「项目-任务」——包括没显示项目名的后续 tab；项目缺失回落任务名', () => {
     useAppStore.setState({
       projects: [pAlpha],

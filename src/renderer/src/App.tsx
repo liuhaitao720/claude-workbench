@@ -9,11 +9,11 @@ import { SmokeBridge } from './components/SmokeBridge'
 import { SettingsDialog } from './components/SettingsDialog'
 import { ServerInstallDialog } from './components/ServerInstallDialog'
 import { ConnectErrorToast, HostKeyConfirmDialog } from './components/HostKeyConfirmDialog'
+import { ColdResumeDialog } from './components/ColdResumeDialog'
 import { AnswerBanner } from './components/AnswerBanner'
 import { ShortcutHost } from './components/ShortcutHost'
 import { SurfaceBoundary } from './components/ErrorBoundary'
 import { Icon } from './components/icons'
-import { NEW_SCOPE } from './components/SettingsScopeBar'
 import { ToastHost } from './components/ToastHost'
 import { useI18n, syncLanguageToMain } from './i18n'
 // v2.3.0 壳层装配样式（错误边界降级面的槽位 / 零项目引导卡 / 浮层宿主）；styles.css 不动
@@ -112,7 +112,7 @@ export function App() {
   const openConnectSettings = (): void => {
     const st = useAppStore.getState()
     scopeBeforeConnect.current = st.settingsScope
-    st.setSettingsScope(NEW_SCOPE)
+    st.setSettingsScope('local')
     st.openSettings('connections')
   }
   const closeSettings = (): void => {
@@ -130,6 +130,7 @@ export function App() {
   // 常驻挂载型浮层的开合状态：交给各自的错误边界做 resetKey（见浮层槽的注释）
   const pendingHostKeyConfirm = useAppStore((s) => s.pendingHostKeyConfirm)
   const connectError = useAppStore((s) => s.connectError)
+  const coldResume = useAppStore((s) => s.coldResume)
   const answerPendings = useAppStore((s) => s.answerPendings)
   const paletteOpen = useAppStore((s) => s.paletteOpen)
   const shortcutSheetOpen = useAppStore((s) => s.shortcutSheetOpen)
@@ -215,6 +216,21 @@ export function App() {
         >
           <HostKeyConfirmDialog />
         </SurfaceBoundary>
+        {/* R1 冷回放防护：陈旧会话恢复前的三选一确认 */}
+        {coldResume !== null && (
+          <SurfaceBoundary
+            resetKey={coldResume.taskId}
+            dismiss={() => useAppStore.getState().dismissColdResume()}
+          >
+            <ColdResumeDialog
+              tokens={coldResume.tokens}
+              idleMs={coldResume.idleMs}
+              onHandoff={() => void useAppStore.getState().handoffColdResume()}
+              onResumeAnyway={() => void useAppStore.getState().proceedColdResume()}
+              onClose={() => useAppStore.getState().dismissColdResume()}
+            />
+          </SurfaceBoundary>
+        )}
         {/* 连接失败具体文案浮出（此前仅 console.error——用户侧「点了没反应」） */}
         <SurfaceBoundary
           resetKey={connectError}

@@ -554,12 +554,13 @@ describe('CommandPalette 组件', () => {
     expect(activeKey()).toBe('task:t1') // 原高亮项已不在结果里 → 回到第一项
   })
 
-  it('Enter：已停止任务 → 等同单击任务行（openTaskAutoResume：开 tab + resumeTask），面板关闭', () => {
+  it('Enter：已停止任务 → 等同单击任务行（openTaskAutoResume：开 tab + resumeTask），面板关闭', async () => {
     const api = installCwbMock()
     seed({ tasks: [stopped('stop-a')] })
     renderPalette()
     expect(activeKey()).toBe('task:stop-a')
     press('Enter')
+    await act(async () => {}) // R1：先 await 冷回放风险检查，再 resume
     expect(api.resumeTask).toHaveBeenCalledTimes(1)
     expect(api.resumeTask).toHaveBeenCalledWith('stop-a')
     const s = useAppStore.getState()
@@ -594,6 +595,7 @@ describe('CommandPalette 组件', () => {
     press('ArrowDown') // other → stop-b
     expect(activeKey()).toBe('task:stop-b')
     press('Enter')
+    await act(async () => {}) // R1：先 await 冷回放风险检查
     expect(api.resumeTask).toHaveBeenCalledTimes(1)
     expect(api.resumeTask).toHaveBeenCalledWith('stop-b')
     await act(async () => {}) // 冲掉 resumeTaskFlow 落库的异步更新
@@ -614,6 +616,7 @@ describe('CommandPalette 组件', () => {
     typeQuery('focus-stop')
     expect(optionKeys()).toEqual(['task:focus-stop'])
     press('Enter')
+    await act(async () => {}) // R1：先 await 冷回放风险检查
     expect(useAppStore.getState().activeTaskId).toBe('focus-stop')
     expect(api.resumeTask).toHaveBeenCalledWith('focus-stop')
     expect(tick()).toBe(before + 1)

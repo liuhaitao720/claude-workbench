@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置中心 · 多 Agent 配置重设计 v1 — SSH Workbench 原型</title>
+<style>
+  /* 应用真实令牌（src/renderer/src/styles.css），浅色仅重定义令牌 —— 原型与实现同一套色板 */
+  :root{
+    --bg-app:#1e1f24; --bg-panel:#191a1f; --bg-dialog:#23242b; --bg-input:#14151a;
+    --bg-hover:#23242b; --bg-sel:#2b2d36; --bg-sel-hover:#34363f; --bg-active-row:#272a35;
+    --text-max:#fff; --text-1:#ececf1; --text-2:#d7d7db; --text-3:#9a9ca6; --text-4:#9496a0;
+    --border-1:#33353d; --border-2:#26272e; --border-3:#3a3c45; --border-soft:#2b2d36;
+    --accent:#3d76b3; --accent-bg:#2f5f8f; --ok:#6ad08c; --ok-bg:#1f3d2b; --ok-border:#2c5a3d;
+    --ok-dot:#3fb950; --warn-text:#e3c66b; --warn-bg:#3a2f16; --warn-border:#5d4b1e;
+    --danger-text:#f0b0b0; --danger-bg:#4a2222; --btn-danger-bg:#6e2b2b; --btn-danger-border:#8f3a3a;
+    --dot-gray:#6b6d76; --shadow-lg:0 12px 40px rgba(0,0,0,.5); --overlay:rgba(0,0,0,.55);
+    --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-5:24px; --space-6:32px;
+    --radius:8px; --focus:0 0 0 2px var(--accent);
+  }
+  [data-theme="light"]{
+    --bg-app:#f5f5f7; --bg-panel:#ececef; --bg-dialog:#fff; --bg-input:#fff;
+    --bg-hover:#e3e6ec; --bg-sel:#dee2ea; --bg-sel-hover:#d3d8e2; --bg-active-row:#dbe7f3;
+    --text-max:#1f2328; --text-1:#1f2328; --text-2:#4a4e57; --text-3:#6b7080; --text-4:#767a85;
+    --border-1:#d0d3da; --border-2:#c4c8d0; --border-3:#c4c8d0; --border-soft:#d0d3da;
+    --accent:#2f6fb0; --accent-bg:#2f6fb0; --ok:#1a7f37; --ok-bg:#e2f3e8; --ok-border:#b5dfc5;
+    --ok-dot:#2da44e; --warn-text:#9a6700; --warn-bg:#faf3d6; --warn-border:#e3d491;
+    --danger-text:#b3473e; --danger-bg:#fdeaea; --btn-danger-bg:#c0392b; --btn-danger-border:#d5665e;
+    --dot-gray:#8b8d98; --shadow-lg:0 12px 40px rgba(0,0,0,.16); --overlay:rgba(0,0,0,.28);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg-app);color:var(--text-1);
+    font:13px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    min-height:100vh;display:flex;flex-direction:column;align-items:center;gap:var(--space-4);
+    padding:24px 14px 40px;
+  }
+  button,input,select{font:inherit;color:inherit}
+  button{cursor:pointer}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .page-head{width:1120px;max-width:100%;display:flex;gap:var(--space-5);align-items:flex-start;justify-content:space-between}
+  .page-head h1{font-size:18px;line-height:1.4;color:var(--text-max);font-weight:650}
+  .page-head p{color:var(--text-3);margin-top:6px;max-width:78ch}
+  .changes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px 18px;margin:10px 0 0;list-style:none}
+  .changes li{color:var(--text-2);font-size:12px;padding-left:16px;position:relative}
+  .changes li::before{content:"";position:absolute;left:2px;top:8px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
+  .ghost{flex:none;border:1px solid var(--border-3);background:var(--bg-panel);border-radius:6px;padding:6px 12px;font-size:12px;color:var(--text-2)}
+  .ghost:hover{background:var(--bg-hover)}
+
+  /* 对话框骨架：与现网一致 1120×760，左栏分组 */
+  .dialog{
+    width:1120px;max-width:100%;height:min(830px,calc(100vh - 150px));min-height:600px;
+    background:var(--bg-dialog);border:1px solid var(--border-1);border-radius:10px;
+    box-shadow:var(--shadow-lg);display:flex;flex-direction:column;overflow:hidden;
+  }
+  .dialog-title{display:flex;align-items:center;gap:8px;padding:12px 18px 10px;font-size:14px;font-weight:600;color:var(--text-max)}
+  .dialog-title .x{margin-left:auto;border:0;background:none;color:var(--text-3);padding:0 4px;font-size:18px;line-height:1}
+  .scope-bar{display:flex;align-items:center;gap:var(--space-2);padding:0 18px 10px;border-bottom:1px solid var(--border-2);flex-wrap:wrap}
+  .scope-tab{display:inline-flex;align-items:center;gap:7px;padding:5px 14px;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-panel);color:var(--text-2);font-size:12px}
+  .scope-tab:hover{background:var(--bg-hover)}
+  .scope-tab.active{background:var(--bg-sel);border-color:var(--accent);color:var(--text-max);font-weight:600}
+  .scope-tab .dot{width:7px;height:7px;border-radius:50%;background:var(--dot-gray);flex:none}
+  .scope-tab .dot.on{background:var(--ok-dot)}
+  .scope-add{border:1px dashed var(--border-3);border-radius:6px;color:var(--text-3);background:none;padding:5px 12px;font-size:12px}
+  .scope-note{margin-left:auto;font-size:11px;color:var(--text-4)}
+  .body{flex:1;display:flex;min-height:0}
+  .rail{width:184px;flex:none;border-right:1px solid var(--border-2);padding:8px 0;overflow-y:auto}
+  .rail-group{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-4);padding:10px 16px 4px}
+  .rail-item{
+    all:unset;display:flex;align-items:center;gap:9px;width:100%;padding:7px 16px;
+    font-size:12.5px;color:var(--text-2);border-left:2px solid transparent;cursor:pointer;
+  }
+  .rail-item:hover{background:var(--bg-hover)}
+  .rail-item.active{background:var(--bg-sel);border-left-color:var(--accent);color:var(--text-max);font-weight:600}
+  .rail-item svg{width:15px;height:15px;flex:none;color:var(--text-3)}
+  .rail-item.active svg{color:var(--accent)}
+  .rail-item .sub{margin-left:auto;font-size:10px;color:var(--text-4);font-weight:400;white-space:nowrap}
+  .content{flex:1;min-width:0;overflow-y:auto;padding:14px 22px 18px}
+  .panel[hidden]{display:none}
+  /* 密集页两列卡片，减少整页滚动；窄卡片内的表单改单列 */
+  .card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;align-items:stretch}
+  .card-grid .card{margin-bottom:0}
+  .card-grid .form-row{grid-template-columns:1fr;gap:3px;margin-bottom:8px}
+  .card-grid .form-row > label{padding-top:0}
+  /* 连接管理只属于本机：远程作用域下隐藏入口 */
+  .dialog[data-scope="remote"] .local-only{display:none}
+  .remote-note{display:none;font-size:11px;color:var(--text-4)}
+  .dialog[data-scope="remote"] .remote-note{display:inline}
+
+  /* 标题层级与卡片 */
+  h2.section{font-size:15px;font-weight:650;color:var(--text-max);margin-bottom:4px}
+  h3.sub{font-size:12px;color:var(--text-3);font-weight:600;letter-spacing:.04em;margin:12px 0 6px}
+  .lead{font-size:12px;color:var(--text-3);margin-bottom:10px}
+  .card{background:var(--bg-panel);border:1px solid var(--border-2);border-radius:var(--radius);padding:12px 14px;margin-bottom:10px}
+  .card > h3{font-size:13px;font-weight:600;color:var(--text-max);margin-bottom:3px}
+  .card .hint{font-size:11.5px;color:var(--text-3);margin-bottom:9px;max-width:72ch}
+  .card-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+  .card-head h3{margin:0}
+  .card-head .spacer{flex:1}
+  .kv{display:grid;grid-template-columns:110px minmax(0,1fr);gap:6px 12px;align-items:center;font-size:12px;margin-top:6px}
+  .kv dt{color:var(--text-3)}
+  .kv dd{color:var(--text-1);min-width:0;overflow-wrap:anywhere}
+  .mono{font-family:ui-monospace,Consolas,monospace;font-size:11.5px}
+
+  /* 状态 pill：文字 + 图标，不仅靠颜色 */
+  .pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid var(--ok-border);background:var(--ok-bg);color:var(--ok)}
+  .pill.neutral{border-color:var(--border-3);background:var(--bg-sel);color:var(--text-3)}
+  .pill.warn{border-color:var(--warn-border);background:var(--warn-bg);color:var(--warn-text)}
+  .pill svg{width:12px;height:12px}
+
+  /* 表单：可见 label + 常驻 helper，错误就近 */
+  .form-row{display:grid;grid-template-columns:168px minmax(0,1fr);gap:10px 14px;align-items:start;margin-bottom:9px}
+  .form-row[hidden]{display:none}
+  .form-row > label,.form-label{font-size:12px;color:var(--text-2);padding-top:5px}
+  .control{min-width:0}
+  .control input[type="number"],.control input[type="text"],.control select{
+    width:100%;max-width:420px;background:var(--bg-input);border:1px solid var(--border-3);
+    border-radius:6px;padding:6px 9px;font-size:12.5px;
+  }
+  .control input:hover,.control select:hover{border-color:var(--accent)}
+  .helper{font-size:11px;color:var(--text-4);margin-top:4px;max-width:68ch}
+  .inline-msg{font-size:11px;color:var(--ok);margin-top:4px;min-height:15px}
+  .inline-msg.warn-msg{color:var(--warn-text)}
+  .check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-2);margin:6px 0;cursor:pointer}
+  .check input{width:15px;height:15px;accent-color:var(--accent)}
+
+  .btn{border:1px solid var(--border-3);background:var(--bg-panel);color:var(--text-2);border-radius:6px;padding:6px 12px;font-size:12px;display:inline-flex;align-items:center;gap:6px}
+  .btn:hover{background:var(--bg-hover);border-color:var(--accent)}
+  .btn.primary{background:var(--accent-bg);border-color:var(--accent);color:#fff}
+  /* 退出登录=破坏性操作：语义 danger 色 + 文案 + 确认弹窗，不只靠颜色 */
+  .btn.danger{background:var(--btn-danger-bg);border-color:var(--btn-danger-border);color:#fff}
+  .btn.danger:hover{filter:brightness(1.08);border-color:var(--danger-text)}
+  .btn.small{padding:4px 9px;font-size:11px}
+  .btn svg{width:13px;height:13px}
+
+  /* Agent 总览：默认 Agent 单选卡 */
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--border-2);margin-bottom:12px}
+  .tab{display:inline-flex;align-items:center;gap:8px;border:0;border-bottom:2px solid transparent;background:none;color:var(--text-3);padding:8px 14px;font-size:12.5px}
+  .tab:hover{color:var(--text-1)}
+  .tab[aria-selected="true"]{color:var(--text-max);border-bottom-color:var(--accent);font-weight:600}
+  .tab svg.brand{width:15px;height:15px}
+  .agent-choice{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .agent-choice label{
+    display:flex;gap:11px;align-items:flex-start;border:1px solid var(--border-3);border-radius:var(--radius);
+    background:var(--bg-input);padding:12px;cursor:pointer;
+  }
+  .agent-choice label:hover{border-color:var(--accent);background:var(--bg-hover)}
+  .agent-choice label.active{border-color:var(--accent);background:var(--bg-sel)}
+  .agent-choice input{margin-top:3px;accent-color:var(--accent)}
+  .agent-choice svg.brand{width:22px;height:22px;flex:none}
+  .agent-choice b{display:block;font-size:12.5px;color:var(--text-1)}
+  .agent-choice small{display:block;font-size:11px;color:var(--text-3);margin-top:2px;line-height:1.5}
+  .agent-choice .state{margin-left:auto;font-size:11px;color:var(--text-4);white-space:nowrap}
+
+  .provider-row,.list-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg-input);margin-bottom:5px;font-size:12px}
+  .provider-row .name{font-weight:600;color:var(--text-1)}
+  .provider-row .meta{color:var(--text-4);font-size:11px}
+  .provider-row .spacer,.list-row .spacer{flex:1}
+  .badge{font-size:10px;padding:1px 7px;border-radius:4px;border:1px solid var(--border-3);color:var(--text-3);white-space:nowrap}
+  .badge.yes{border-color:var(--ok-border);background:var(--ok-bg);color:var(--ok)}
+  details{border-top:1px solid var(--border-2);margin-top:12px;padding-top:10px}
+  summary{cursor:pointer;font-size:12px;color:var(--accent);list-style:none}
+  summary::-webkit-details-marker{display:none}
+  summary::before{content:"▸ ";font-size:11px}
+  details[open] summary::before{content:"▾ "}
+  pre.rules{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.65 ui-monospace,Consolas,monospace;color:var(--text-3);background:var(--bg-input);border:1px solid var(--border-2);border-radius:6px;padding:10px 12px;margin-top:10px}
+  .live{font-size:11px;color:var(--text-4);padding:8px 18px;border-top:1px solid var(--border-2);min-height:30px}
+  .modal-overlay{position:fixed;inset:0;background:var(--overlay);display:flex;align-items:center;justify-content:center;z-index:100;padding:16px}
+  .modal-overlay[hidden]{display:none}
+  .modal{width:480px;max-width:100%;background:var(--bg-dialog);border:1px solid var(--border-1);border-radius:10px;box-shadow:var(--shadow-lg);padding:16px 18px}
+  .footnote{width:1120px;max-width:100%;font-size:11px;color:var(--text-4)}
+  svg.icon{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  @media (max-width:900px){
+    .page-head,.changes{grid-template-columns:1fr}
+    .rail{width:154px}
+    .agent-choice{grid-template-columns:1fr}
+    .form-row{grid-template-columns:1fr}
+  }
+  @media (max-width:640px){
+    .dialog{height:calc(100vh - 230px);min-height:520px}
+    .body{flex-direction:column}
+    .rail{width:100%;display:flex;gap:2px;border-right:0;border-bottom:1px solid var(--border-2);padding:6px;overflow-x:auto}
+    .rail-group{display:none}
+    .rail-item{width:auto;white-space:nowrap;padding:6px 10px;border-left:0;border-bottom:2px solid transparent}
+    .rail-item.active{border-left:0;border-bottom-color:var(--accent)}
+  }
+  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></symbol>
+  <symbol id="i-agents" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6M9 13h6M9 17h3"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8zM12 17v4"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8M10 20a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M10 3h4v3a2 2 0 1 0 4 0V3h3v4h-3a2 2 0 1 0 0 4h3v10H3V11h3a2 2 0 1 0 0-4H3V3h7z"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-switch" viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></symbol>
+  <symbol id="i-signout" viewBox="0 0 24 24"><path d="M14 4h5v16h-5M10 8l4 4-4 4M4 12h10"/></symbol>
+  <symbol id="logo-claude" viewBox="0 0 125 125"><path fill="#d97757" d="M54.375 118.75L56.125 111L58.125 101L59.75 93L61.25 83.125L62.125 79.875L62 79.625L61.375 79.75L53.875 90L42.5 105.375L33.5 114.875L31.375 115.75L27.625 113.875L28 110.375L30.125 107.375L42.5 91.5L50 81.625L54.875 76L54.75 75.25H54.5L21.5 96.75L15.625 97.5L13 95.125L13.375 91.25L14.625 90L24.5 83.125L49.125 69.375L49.5 68.125L49.125 67.5H47.875L43.75 67.25L29.75 66.875L17.625 66.375L5.75 65.75L2.75 65.125L0 61.375L0.25 59.5L2.75 57.875L6.375 58.125L14.25 58.75L26.125 59.5L34.75 60L47.5 61.375H49.5L49.75 60.5L49.125 60L48.625 59.5L36.25 51.25L23 42.5L16 37.375L12.25 34.75L10.375 32.375L9.625 27.125L13 23.375L17.625 23.75L18.75 24L23.375 27.625L33.25 35.25L46.25 44.875L48.125 46.375L49 45.875V45.5L48.125 44.125L41.125 31.375L33.625 18.375L30.25 13L29.375 9.75C29.0417 8.625 28.875 7.375 28.875 6L32.75 0.750006L34.875 0L40.125 0.750006L42.25 2.625L45.5 10L50.625 21.625L58.75 37.375L61.125 42.125L62.375 46.375L62.875 47.75H63.75V47L64.375 38L65.625 27.125L66.875 13.125L67.25 9.125L69.25 4.375L73.125 1.87501L76.125 3.25L78.625 6.875L78.25 9.125L76.875 18.75L73.875 33.875L72 44.125H73.125L74.375 42.75L79.5 36L88.125 25.25L91.875 21L96.375 16.25L99.25 14H104.625L108.5 19.875L106.75 26L101.25 33L96.625 38.875L90 47.75L86 54.875L86.375 55.375H87.25L102.125 52.125L110.25 50.75L119.75 49.125L124.125 51.125L124.625 53.125L122.875 57.375L112.625 59.875L100.625 62.25L82.75 66.5L82.5 66.625L82.75 67L90.75 67.75L94.25 68H102.75L118.5 69.125L122.625 71.875L125 75.125L124.625 77.75L118.25 80.875L109.75 78.875L89.75 74.125L83 72.5H82V73L87.75 78.625L98.125 88L111.25 100.125L111.875 103.125L110.25 105.625L108.5 105.375L97 96.625L92.5 92.75L82.5 84.375H81.875V85.25L84.125 88.625L96.375 107L97 112.625L96.125 114.375L92.875 115.5L89.5 114.875L82.25 104.875L74.875 93.5L68.875 83.375L68.25 83.875L64.625 121.625L63 123.5L59.25 125L56.125 122.625L54.375 118.75Z"/></symbol>
+  <symbol id="logo-codebuddy" viewBox="0 0 873 612">
+    <path fill="#00BC90" d="M611.24 0C631.42 0.472994 652.67 0.151247 672.917 0.149414L783.53 0.125977L783.58 114.446C783.58 131.188 782.828 155.62 783.732 171.959C793.764 172.165 866.262 170.817 869.239 173.294C869.728 173.699 870.138 174.379 870.486 174.905L872.008 175.384C873.402 179.664 872.344 228.902 872.338 236.71C872.313 263.731 873.157 518.745 871.959 521.349C871.837 521.605 871.58 521.905 871.415 522.119L869.141 522.375C841.374 521.684 811.566 522.247 783.646 522.271C784.001 538.325 783.695 555.229 783.72 571.344C783.738 583.932 784.056 598.74 783.451 611.182C613.783 610.846 273.598 611.469 87.6807 611.041C87.3452 610.736 87.0093 610.436 86.6738 610.137L86.2393 607.375C86.831 602.028 86.4052 585.668 86.3984 579.416L86.2812 521.838C82.9453 522.522 63.9127 522.272 59.0283 522.266L0.391602 522.259L0.398438 278.798L0.427734 209.334C0.430803 201.523 0.934097 181.445 0 174.62C0.578928 172.779 0.0735528 173.48 1.33105 172.293C17.2444 171.377 36.4875 172.458 52.7188 172.065C59.0087 171.913 81.4327 171.805 86.0195 172.717L85.9805 56.9336L85.9072 21.3467C85.895 15.7024 85.6474 5.58945 86.2832 0.297852L89.3057 0.0224609C145.847 1.00635 204.767 0.149918 261.493 0.137695L261.571 58.8008C261.576 63.634 261.865 82.5764 261.06 86.293C288.984 85.6006 319.108 86.1736 347.17 86.1797L509.068 86.1846L576.67 86.1357C582.985 86.1314 604.124 85.7374 608.728 86.8135C607.982 81.7879 608.33 64.0733 608.33 58.0186L608.428 1.34473C609.424 -0.0534957 608.978 0.391111 611.24 0ZM697.12 173.048C694.553 171.797 619.805 172.389 610.134 172.389L279.41 172.397L201.266 172.392C193.899 172.39 184.497 172.27 176.995 172.399C175.636 172.423 175.324 173.65 174.702 174.81L172.704 175.383C172.033 177.999 172.341 204.836 172.348 208.9L172.398 294.312L172.37 445.969L172.349 494.032C172.347 501.781 172.011 513.954 172.658 521.324C174.533 523.401 174.111 521.52 174.854 522.534C175.611 523.561 175.655 525.034 177.928 525.016C181.545 524.988 185.335 524.97 189.044 524.966H347.752L604.785 524.96L669.054 525.009C673.406 525.009 693.575 525.296 696.857 524.643C697.499 523.408 697.493 523.505 697.542 522.118C696.815 500.607 697.389 475.931 697.389 454.243V327.045L697.383 228.248C697.383 211.843 696.729 190.781 697.64 174.935L697.12 173.048Z"/>
+    <path fill="#00BC90" d="M347.56 260.864L349.808 261.441C351.42 265.483 350.329 418.222 350.229 435.792C344.53 436.85 263.503 436.929 260.894 435.722L261.464 433.765C261.114 420.392 261.416 405.532 261.413 392.005L261.412 313.381C261.422 299.699 262.22 276.275 261.106 263.652C261.428 261.859 261.059 262.619 262.19 261.257C268.232 260.664 277.082 261.319 283.456 261.111C303.554 260.454 327.973 262.241 347.56 260.864Z"/>
+    <path fill="#00BC90" d="M608.752 260.881L610.641 261.353C612.854 266.169 610.268 347.019 611.302 358.962C611.693 363.539 611.436 434.199 610.892 435.767C610.293 435.847 609.248 436.027 608.685 436.028C584.88 436.436 548.549 435.89 523.533 435.943C522.702 435.945 522.567 435.098 522.127 434.149C522.787 429.284 522.445 415.565 522.445 410.114L522.415 362.246L522.457 298.316C522.463 288.598 522.94 272.837 522.097 263.668L522.586 261.78C525.887 259.891 595.756 261.699 608.752 260.881Z"/>
+  </symbol>
+</svg>
+
+<header class="page-head">
+  <div>
+    <h1>设置中心 · 多 Agent 配置重设计（原型 v1）</h1>
+    <p>目标：把当前散落在「CLI / Agent CLI / 模型服务」的 agent 相关配置收敛为一个清晰的信息结构；本页只演示结构与交互，不接入真实设置。</p>
+    <ul class="changes">
+      <li>左栏由 8 项平铺改为 5 个场景分组；一级入口从「CLI + Agent CLI + 模型服务」收敛为「Agent」。</li>
+      <li>Agent 内用「总览 / Claude / CodeBuddy」标签页：全局项（默认 Agent、上下文窗口）放总览。</li>
+      <li>Claude 专属（CLI 安装/更新、provider 模型服务）归 Claude；CodeBuddy 专属（平台 Auth、账号切换、模型费率与积分、远程安装）归 CodeBuddy。CodeBuddy 的「模型/费率/积分」合并为一块，与左侧「远程安装」对齐。</li>
+      <li>CodeBuddy 账号页复用官方 <span class="mono">/login</span>（切换账号）与 <span class="mono">/logout</span>（退出）：仅在所有任务窗口关闭时启用，临时启动一次 CLI 执行，退出需确认；不读令牌、不列账号。</li>
+      <li>关于页移除压缩规则说明（保留在 Agent 总览折叠区），新增「使用帮助」入口，打开随版本发布的内置帮助文件。</li>
+      <li>通知页完整保留现网 webhook 配置、启用、测试推送、推送事件/手机答复、推送留痕与桌面提醒——只重组结构，不删功能。</li>
+      <li>Skills 页内分「已安装 / 在线搜索」两个标签，避免两列拥挤；「已安装」为「技能 × Agent」矩阵，支持行内安装与一键同步。</li>
+      <li>代理明确标注仅 claude 任务生效（经 provider 注入）；CodeBuddy 需自行配置系统/CLI 代理。</li>
+      <li>新建连接改为独立弹窗，且「连接与自检」只在本机作用域显示——只改配置入口，连接用户名与加密凭据照旧保存，远程任务/自检/文件面板继续复用；作用域条只切换，不再有「＋新建」伪作用域。</li>
+      <li>对话框加高、页头改三列、卡片压缩；Agent 总览与 Claude 页改上下排列（模型服务表单需要宽窗口），其余成对卡片两列对齐，减少整页滚动。</li>
+      <li>每个字段有可见 label 与常驻 helper；状态用文字 + 图标，不只靠颜色；键盘可达、焦点可见；深/浅主题一致。</li>
+    </ul>
+  </div>
+  <button class="ghost" id="themeToggle" type="button">切换浅色主题</button>
+</header>
+
+<div class="dialog" data-scope="local" role="dialog" aria-label="设置">
+  <div class="dialog-title">设置 <button class="x" type="button" aria-label="关闭设置">×</button></div>
+  <div class="scope-bar" role="tablist" aria-label="设置作用域">
+    <button class="scope-tab active" type="button" role="tab" aria-selected="true" data-scope="本机">本机</button>
+    <button class="scope-tab" type="button" role="tab" aria-selected="false" data-scope="Ubuntu-Dev"><span class="dot on"></span>Ubuntu-Dev</button>
+    <span class="scope-note" id="scopeNote">数据源：本机 settings.json · 连接管理在「连接与自检」</span>
+    <span class="remote-note">连接管理请切回「本机」</span>
+  </div>
+
+  <div class="body">
+    <nav class="rail" aria-label="设置分类">
+      <div class="rail-group">工作台</div>
+      <button class="rail-item" type="button" data-section="general"><svg class="icon"><use href="#i-gear"/></svg>通用</button>
+
+      <div class="rail-group">Agent</div>
+      <button class="rail-item active" type="button" data-section="agents" aria-current="true"><svg class="icon"><use href="#i-agents"/></svg>Agent 配置<span class="sub" id="agentSummary">默认 claude</span></button>
+      <button class="rail-item" type="button" data-section="agents" data-agent="claude"><svg class="icon"><use href="#i-terminal"/></svg>└ Claude</button>
+      <button class="rail-item" type="button" data-section="agents" data-agent="codebuddy"><svg class="icon"><use href="#logo-codebuddy"/></svg>└ CodeBuddy</button>
+
+      <div class="rail-group">连接与网络</div>
+      <button class="rail-item local-only" type="button" data-section="connections"><svg class="icon"><use href="#i-plug"/></svg>连接与自检</button>
+      <button class="rail-item" type="button" data-section="proxy"><svg class="icon"><use href="#i-terminal"/></svg>代理</button>
+
+      <div class="rail-group">扩展</div>
+      <button class="rail-item" type="button" data-section="notify"><svg class="icon"><use href="#i-bell"/></svg>通知</button>
+      <button class="rail-item" type="button" data-section="skills"><svg class="icon"><use href="#i-puzzle"/></svg>Skills</button>
+
+      <div class="rail-group">关于</div>
+      <button class="rail-item" type="button" data-section="about"><svg class="icon"><use href="#i-info"/></svg>关于与更新</button>
+    </nav>
+
+    <main class="content" id="content">
+      <!-- 通用 -->
+      <section class="panel" data-panel="general" hidden aria-labelledby="h-general">
+        <h2 class="section" id="h-general">通用</h2>
+        <p class="lead">外观、终端与文件传输。Agent 专属配置已移出本页。</p>
+        <div class="card-grid">
+          <div class="card">
+            <h3>外观</h3>
+            <div class="form-row"><label for="themeSel">主题</label><div class="control"><select id="themeSel"><option>跟随系统</option><option>深色</option><option>浅色</option></select><div class="helper">浅色与深色使用同一套语义令牌，切换即时生效。</div></div></div>
+            <div class="form-row"><label for="langSel">界面语言</label><div class="control"><select id="langSel"><option>简体中文</option><option>English</option></select><div class="helper">同时用于托盘与退出确认文案。</div></div></div>
+          </div>
+          <div class="card">
+            <h3>终端</h3>
+            <div class="form-row"><label for="fontSel">字体</label><div class="control"><select id="fontSel"><option>JetBrains Mono</option><option>Consolas</option></select></div></div>
+            <div class="form-row"><label for="fontSize">字号（px）</label><div class="control"><input id="fontSize" type="number" min="10" max="22" value="13"><div class="helper">10–22；改动即时应用到所有终端实例。</div></div></div>
+            <label class="check"><input type="checkbox"> 终端跟随主题配色</label>
+          </div>
+          <div class="card">
+            <h3>文件传输</h3>
+            <div class="form-row"><label for="downloadDir">下载目录</label><div class="control"><input id="downloadDir" type="text" placeholder="默认：系统下载目录 / SSH Workbench"><div class="helper">留空使用默认目录。</div></div></div>
+            <div class="form-row"><label for="downloadMode">同名文件</label><div class="control"><select id="downloadMode"><option>自动重命名</option><option>每次询问</option></select></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Agent 配置 -->
+      <section class="panel" data-panel="agents" aria-labelledby="h-agents">
+        <h2 class="section" id="h-agents">Agent 配置</h2>
+        <p class="lead">全局项放在「总览」；各 CLI 的安装、登录、模型配置只在对应标签页出现，避免无关选项混排。</p>
+        <div class="tabs" role="tablist" aria-label="Agent 标签页">
+          <button class="tab" type="button" role="tab" aria-selected="true" data-agent-tab="overview">总览</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-agent-tab="claude"><svg class="brand" aria-hidden="true"><use href="#logo-claude"/></svg>Claude</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-agent-tab="codebuddy"><svg class="brand" aria-hidden="true"><use href="#logo-codebuddy"/></svg>CodeBuddy</button>
+        </div>
+
+        <!-- 总览 -->
+        <div class="agent-panel" data-agent-panel="overview" role="tabpanel">
+          <div class="card">
+            <h3>默认 Agent</h3>
+            <p class="hint">仅影响新建任务；已有任务不受影响。完整名称同时显示在任务树与任务标签上。</p>
+            <fieldset style="border:0;padding:0" aria-label="默认 Agent">
+              <div class="agent-choice">
+                <label class="active" data-choice="claude">
+                  <input type="radio" name="defaultAgent" value="claude" checked>
+                  <svg class="brand" aria-hidden="true"><use href="#logo-claude"/></svg>
+                  <span><b>claude</b><small>兼容现有模型服务、四档映射与 hooks 通知。</small></span>
+                  <span class="state">当前默认</span>
+                </label>
+                <label data-choice="codebuddy">
+                  <input type="radio" name="defaultAgent" value="codebuddy">
+                  <svg class="brand" aria-hidden="true"><use href="#logo-codebuddy"/></svg>
+                  <span><b>codebuddy</b><small>平台 Auth 登录；原生模型面板自带费率倍率。</small></span>
+                  <span class="state">设为默认</span>
+                </label>
+              </div>
+            </fieldset>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>上下文与治理</h3><span class="pill neutral"><svg class="icon"><use href="#i-info"/></svg>全局生效</span></div>
+            <p class="hint">窗口大小由占用条、自动压缩与交接提示共用；修改后下一次用量采样即生效。</p>
+            <div class="form-row">
+              <label for="ctxWindow">窗口 token 数</label>
+              <div class="control">
+                <input id="ctxWindow" type="number" min="10000" max="2000000" step="1000" value="200000">
+                <div class="helper">缺省 200,000；可调 10,000–2,000,000。当前显示 200k。</div>
+                <div class="inline-msg" id="ctxMsg" aria-live="polite"></div>
+              </div>
+            </div>
+            <label class="check"><input type="checkbox" checked> 占用达到 75%、任务空闲且输入框为空时自动压缩</label>
+            <details>
+              <summary>查看压缩与交接规则（只读）</summary>
+              <pre class="rules">自动压缩：占用 ≥75% 窗口、距上次压缩 ≥5 分钟、任务空闲且输入框为空 → 注入 /compact；执行中或正在输入时不注入，避免键入排队或插进未完成的输入。
+滚动基线：最近 10 个非压缩请求的输入 token 均值，按任务持久化。
+交接提示：压缩后 token > 基线×2 且 > 窗口 40%，连续 2 次 → 提示交接（节流 10 分钟）。
+说明：除窗口大小外，其余阈值为内置默认值；完整说明见「关于与更新」。</pre>
+            </details>
+          </div>
+        </div>
+
+        <!-- Claude -->
+        <div class="agent-panel" data-agent-panel="claude" role="tabpanel" hidden>
+          <div class="card">
+            <div class="card-head">
+              <svg class="brand" width="22" height="22" aria-hidden="true"><use href="#logo-claude"/></svg>
+              <h3>claude</h3><span class="pill"><svg class="icon"><use href="#i-check"/></svg>已安装</span><span class="spacer"></span>
+              <button class="btn small" type="button" data-action="检查更新"><svg class="icon"><use href="#i-refresh"/></svg>检查更新</button>
+            </div>
+            <dl class="kv">
+              <dt>版本</dt><dd class="mono">v2.1.30</dd>
+              <dt>路径</dt><dd class="mono">/usr/local/bin/claude</dd>
+              <dt>登录</dt><dd>由 provider 配置中的 API Key 提供；hooks 通知由工作台注入。</dd>
+            </dl>
+          </div>
+          <div class="card" id="providersCard">
+            <div class="card-head"><h3>模型服务</h3><span class="pill neutral">仅 claude 使用</span><span class="spacer"></span><button class="btn small" type="button" data-action="新增模型服务"><svg class="icon"><use href="#i-plus"/></svg>新增</button></div>
+            <p class="hint">CodeBuddy 走平台 Auth，不读取这里的 provider 配置——因此本区块只在 Claude 标签出现。</p>
+            <div class="provider-row"><span class="badge">Anthropic</span><span class="name">默认服务</span><span class="meta">/v1/messages</span><span class="spacer"></span><span class="badge">默认</span><button class="btn small" type="button" data-action="编辑模型服务">编辑</button></div>
+            <div class="provider-row"><span class="badge">OpenAI</span><span class="name">备用网关</span><span class="meta">/v1/chat/completions</span><span class="spacer"></span><button class="btn small" type="button" data-action="编辑模型服务">编辑</button></div>
+            <button class="btn small" type="button" data-action="探测模型清单" style="margin-top:6px">探测模型清单</button>
+          </div>
+        </div>
+
+        <!-- CodeBuddy -->
+        <div class="agent-panel" data-agent-panel="codebuddy" role="tabpanel" hidden>
+        <div class="card-grid">
+          <div class="card">
+            <div class="card-head">
+              <svg class="brand" width="22" height="22" aria-hidden="true"><use href="#logo-codebuddy"/></svg>
+              <h3>codebuddy</h3><span class="pill"><svg class="icon"><use href="#i-check"/></svg>平台 Auth · 已登录</span><span class="pill neutral">支持远程安装</span><span class="spacer"></span>
+              <button class="btn small" type="button" data-action="检查 CLI 版本"><svg class="icon"><use href="#i-refresh"/></svg>检查版本</button>
+            </div>
+            <dl class="kv">
+              <dt>路径</dt><dd class="mono">/usr/local/bin/codebuddy</dd>
+              <dt>登录</dt><dd>CLI 内完成，工作台不存令牌。</dd>
+              <dt>远程</dt><dd>可在下方安装到 Ubuntu；每台 Ubuntu 各登录一次。</dd>
+            </dl>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>账号</h3><span class="pill neutral"><svg class="icon"><use href="#i-user"/></svg>平台 Auth</span></div>
+            <p class="hint"><span class="mono">/login</span> 切换账号，<span class="mono">/logout</span> 退出；浏览器认证。不读令牌、不列账号。</p>
+            <label class="check"><input type="checkbox" id="cbWindowsClosed"> 已关闭所有 CodeBuddy 任务窗口</label>
+            <div class="card-head" style="margin-top:6px">
+              <button class="btn primary" type="button" id="switchAccountBtn" data-action="切换账号" disabled><svg class="icon"><use href="#i-switch"/></svg>切换账号</button>
+              <button class="btn danger" type="button" id="logoutBtn" disabled><svg class="icon"><use href="#i-signout"/></svg>退出登录</button>
+              <span class="spacer"></span><span class="inline-msg" id="accountMsg" aria-live="polite"></span>
+            </div>
+            <p class="hint" style="margin:6px 0 0">仅在全部窗口关闭时可用：临时启动一次 CLI 执行命令后退出，不写入任务终端。</p>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>远程安装</h3><span class="pill neutral">各 Ubuntu 独立安装</span></div>
+            <p class="hint">选已连接 Ubuntu，经 SSH 安装（需 Node.js/npm）；装后在 Ubuntu 终端登录。</p>
+            <div class="form-row">
+              <label for="installTarget">目标连接</label>
+              <div class="control"><select id="installTarget"><option>Ubuntu-Dev（已连接）</option><option>Prod（离线）</option></select><div class="helper">离线连接不可安装。</div></div>
+            </div>
+            <button class="btn primary" type="button" data-action="安装 CodeBuddy 到 Ubuntu"><svg class="icon"><use href="#i-terminal"/></svg>安装到所选 Ubuntu</button>
+          </div>
+          <div class="card">
+            <h3>模型 · 费率 · 积分</h3>
+            <p class="hint">/model 查看模型与费率（以 CLI 为准）；CLI 无余额命令，积分到官网查看。</p>
+            <div class="card-head" style="margin-top:8px">
+              <button class="btn" type="button" data-action="打开原生 /model 面板"><svg class="icon"><use href="#i-terminal"/></svg>查看模型与费率</button>
+              <span class="mono" style="font-size:18px;color:var(--text-max)">—</span>
+              <button class="btn" type="button" data-action="打开官网用量页"><svg class="icon"><use href="#i-external"/></svg>官网查看积分</button>
+            </div>
+          </div>
+        </div>
+        </div>
+      </section>
+
+      <!-- 连接与自检 -->
+      <section class="panel" data-panel="connections" hidden aria-labelledby="h-conn">
+        <h2 class="section" id="h-conn">连接与自检</h2>
+        <p class="lead">仅本机可用：连接档案的新建、编辑与环境自检都在这里完成；切到远程作用域后本页自动隐藏。</p>
+        <div class="card">
+          <div class="card-head"><h3>连接档案</h3><span class="spacer"></span><button class="btn primary small" type="button" id="newConnBtn"><svg class="icon"><use href="#i-plus"/></svg>新建连接</button></div>
+          <p class="hint">新建连接改用独立弹窗；作用域条只负责切换，不再塞一个「＋新建」伪作用域。档案含用户名与加密后的密码/私钥口令，远程任务、文件面板与远程安装都会复用，无需每次重输。</p>
+          <div class="provider-row"><span class="pill"><svg class="icon"><use href="#i-check"/></svg>已连接</span><span class="name">Ubuntu-Dev</span><span class="meta">dev@10.0.0.12</span><span class="spacer"></span><button class="btn small" type="button" data-action="连接自检">自检</button></div>
+          <div class="provider-row"><span class="pill neutral">离线</span><span class="name">Prod</span><span class="meta">ops@10.0.0.20</span><span class="spacer"></span><button class="btn small" type="button" data-action="连接">连接</button></div>
+        </div>
+      </section>
+
+      <!-- 代理 -->
+      <section class="panel" data-panel="proxy" hidden aria-labelledby="h-proxy">
+        <h2 class="section" id="h-proxy">代理</h2>
+        <div class="card">
+          <div class="card-head"><h3>代理</h3><span class="pill neutral">仅 claude 任务生效</span></div>
+          <p class="hint">已核实：代理配置经 provider 环境注入 claude 任务；CodeBuddy 走平台 Auth，不读取这里的值，需要代理时须在系统或 CLI 环境自行设置。</p>
+          <label class="check"><input type="checkbox"> 随应用启动本地代理</label>
+          <div class="form-row"><label for="proxyUrl">代理地址</label><div class="control"><input id="proxyUrl" type="text" placeholder="http://127.0.0.1:7890"><div class="helper">本机 claude 任务运行时指向本地代理；停止后回退到 provider 的 proxyUrl。</div></div></div>
+        </div>
+      </section>
+
+      <!-- 通知 -->
+      <section class="panel" data-panel="notify" hidden aria-labelledby="h-notify">
+        <h2 class="section" id="h-notify">通知</h2>
+        <p class="lead">webhook 推送按作用域分别保存：本机写本机配置，远程写 Ubuntu 侧配置；桌面提醒是本机开关。</p>
+        <div class="card-grid">
+        <div class="card">
+          <div class="card-head"><h3>Webhook 推送</h3><span class="pill neutral" id="notifyScopePill">本机</span></div>
+          <p class="hint">企业微信 / 钉钉群机器人地址：群设置 → 群机器人 → 复制 Webhook 地址。</p>
+          <div class="form-row">
+            <label for="webhookUrl">Webhook URL</label>
+            <div class="control"><input id="webhookUrl" type="text" placeholder="企业微信/钉钉群机器人 webhook URL"><div class="helper">留空则不推送；保存与测试互不替代，改完先保存再测试。</div></div>
+          </div>
+          <label class="check"><input type="checkbox" id="webhookEnabled" checked> 启用推送</label>
+          <div class="card-head" style="margin-top:8px">
+            <button class="btn small" type="button" data-action="保存 webhook 配置">保存</button>
+            <button class="btn small" type="button" data-action="测试推送" id="testPushBtn">测试推送</button>
+            <span class="inline-msg" id="webhookResult" aria-live="polite"></span>
+          </div>
+          <details>
+            <summary>推送事件开关与手机答复</summary>
+            <div style="padding-top:8px">
+              <label class="check"><input type="checkbox" checked> 需要答复时推送</label>
+              <label class="check"><input type="checkbox" checked> 任务停止/异常时推送</label>
+              <label class="check"><input type="checkbox"> 每轮结束时推送</label>
+              <label class="check"><input type="checkbox"> 允许手机端答复（需配置连接）</label>
+            </div>
+          </details>
+          <details>
+            <summary>推送留痕（最近 8 次）</summary>
+            <pre class="rules">12-02 09:41  sent   需要答复：Ubuntu-Dev / 任务 A
+12-02 09:35  sent   stop：任务 B
+12-02 09:20  failed webhook 响应 HTTP 404（请检查 URL）</pre>
+          </details>
+        </div>
+        <div class="card">
+          <h3>桌面提醒</h3>
+          <p class="hint">按事件独立开关；颜色不作为唯一状态提示。本机设置，不受远程作用域影响。</p>
+          <label class="check"><input type="checkbox" checked> 需要答复时提醒</label>
+          <label class="check"><input type="checkbox" checked> 任务停止/异常时提醒</label>
+          <label class="check"><input type="checkbox"> 每轮结束时提醒</label>
+        </div>
+        </div>
+      </section>
+
+      <!-- Skills -->
+      <section class="panel" data-panel="skills" hidden aria-labelledby="h-skills">
+        <h2 class="section" id="h-skills">Skills</h2>
+        <p class="lead">claude 用 <span class="mono">~/.claude/skills</span>，codebuddy 用 <span class="mono">~/.codebuddy/skills</span>；按「技能 × Agent」显示安装状态。</p>
+        <div class="tabs" role="tablist" aria-label="Skills 标签页">
+          <button class="tab" type="button" role="tab" aria-selected="true" data-skill-tab="installed">已安装</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-skill-tab="search">在线搜索</button>
+        </div>
+        <div data-skill-panel="installed" role="tabpanel">
+          <div class="card">
+            <div class="card-head"><h3>已安装技能</h3><span class="pill warn" id="skillMismatch">2 个技能未对齐</span><span class="spacer"></span><button class="btn small" type="button" data-action="导入技能（选择目标 Agent）"><svg class="icon"><use href="#i-plus"/></svg>本地导入</button><button class="btn small" type="button" data-action="同步技能到另一个 Agent">一键同步</button></div>
+            <p class="hint">✓=已安装，—=未安装；插件技能仅 claude 可用。</p>
+            <div class="provider-row"><span class="name">ui-ux-pro-max</span><span class="badge yes">claude ✓</span><span class="badge yes">codebuddy ✓</span><span class="spacer"></span><span class="pill">已对齐</span></div>
+            <div class="provider-row"><span class="name">code-review</span><span class="badge yes">claude ✓</span><span class="badge">codebuddy —</span><span class="spacer"></span><button class="btn small" type="button" data-agent-install="codebuddy" data-action="安装到 codebuddy">安装到 codebuddy</button></div>
+            <div class="provider-row"><span class="name">release-notes</span><span class="badge">claude —</span><span class="badge yes">codebuddy ✓</span><span class="spacer"></span><button class="btn small" type="button" data-agent-install="claude" data-action="安装到 claude">安装到 claude</button></div>
+            <div class="provider-row"><span class="name">review-gate（插件）</span><span class="badge yes">claude ✓</span><span class="badge">codebuddy —</span><span class="spacer"></span><span class="pill neutral">插件技能仅 claude</span></div>
+          </div>
+        </div>
+        <div data-skill-panel="search" role="tabpanel" hidden>
+          <div class="card">
+            <div class="card-head"><h3>在线搜索技能</h3><span class="pill neutral">需联网</span></div>
+            <p class="hint">从技能市场搜索；导入前选择目标 Agent，可同时导入两侧。</p>
+            <div class="form-row"><label for="skillSearch">关键词</label><div class="control"><input id="skillSearch" type="text" placeholder="技能名称或用途，例如 pdf、review"></div></div>
+            <div class="form-row"><label for="skillTarget">导入目标</label><div class="control"><select id="skillTarget"><option>claude</option><option>codebuddy</option><option>两个 Agent</option></select></div></div>
+            <button class="btn" type="button" id="skillSearchBtn">搜索</button>
+            <div id="skillResults" hidden style="margin-top:10px">
+              <div class="provider-row"><span class="name">pdf-tools</span><span class="meta">从 PDF 提取文本与表格</span><span class="spacer"></span><button class="btn small" type="button" data-action="导入 pdf-tools 到所选 Agent">导入</button></div>
+              <div class="provider-row"><span class="name">review-gate</span><span class="meta">代码评审门槛检查</span><span class="spacer"></span><button class="btn small" type="button" data-action="导入 review-gate 到所选 Agent">导入</button></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 关于与更新 -->
+      <section class="panel" data-panel="about" hidden aria-labelledby="h-about">
+        <h2 class="section" id="h-about">关于与更新</h2>
+        <div class="card-grid">
+        <div class="card">
+          <h3>SSH Workbench</h3>
+          <dl class="kv"><dt>版本</dt><dd class="mono">v2.4.0</dd><dt>许可证</dt><dd>MIT</dd><dt>作者</dt><dd>Liu Haitao</dd></dl>
+          <label class="check" style="margin-top:10px"><input type="checkbox" checked> 有新版本时自动升级</label>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>使用帮助</h3><span class="spacer"></span><button class="btn primary" type="button" data-action="打开使用帮助"><svg class="icon"><use href="#i-info"/></svg>打开使用帮助</button></div>
+        </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div class="live" id="live" role="status" aria-live="polite">原型交互提示：点击左栏、Agent 标签或操作按钮可查看反馈。</div>
+</div>
+
+<!-- 新建连接：独立弹窗，不嵌在设置页面/伪作用域里 -->
+<div class="modal-overlay" id="connModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="connModalTitle">
+    <div class="card-head"><h3 id="connModalTitle">新建连接</h3><span class="spacer"></span><button class="btn small" type="button" id="closeConnModal" aria-label="关闭">×</button></div>
+    <p class="hint">连接档案只在本机维护：保存后在本机「连接与自检」做自检，再在作用域条切换到该连接。</p>
+    <div class="form-row"><label for="connName">名称</label><div class="control"><input id="connName" type="text" placeholder="例如 Ubuntu-Dev"></div></div>
+    <div class="form-row"><label for="connHost">主机</label><div class="control"><input id="connHost" type="text" placeholder="10.0.0.12"></div></div>
+    <div class="form-row"><label for="connPort">端口</label><div class="control"><input id="connPort" type="number" value="22" min="1" max="65535"></div></div>
+    <div class="form-row"><label for="connUser">用户名</label><div class="control"><input id="connUser" type="text" placeholder="dev"><div class="helper">远程任务、文件面板与远程安装均以此用户登录 Ubuntu。</div></div></div>
+    <div class="form-row"><label for="connAuth">认证方式</label><div class="control"><select id="connAuth"><option value="key">私钥</option><option value="password">密码</option></select></div></div>
+    <div class="form-row" data-auth="password" hidden><label for="connPassword">SSH 密码</label><div class="control"><input id="connPassword" type="password" placeholder="输入 Ubuntu 用户密码"><div class="helper">保存时用系统安全存储（safeStorage）加密，不回显、不写日志。</div></div></div>
+    <div class="form-row" data-auth="key"><label for="connKeyPath">私钥路径</label><div class="control"><input id="connKeyPath" type="text" placeholder="~/.ssh/id_ed25519"><div class="helper">本机私钥文件路径，保存档案时校验存在性。</div></div></div>
+    <div class="form-row" data-auth="key"><label for="connPassphrase">密钥口令（可选）</label><div class="control"><input id="connPassphrase" type="password" placeholder="私钥有口令时填写"><div class="helper">同样加密保存；私钥无口令可留空。</div></div></div>
+    <p class="hint" style="margin:4px 0 12px">凭据只保存在本机连接档案里，建立 SSH 连接时解密使用；远程作用域不显示配置入口，但会自动复用这些凭据，无需每次重输。</p>
+    <div class="card-head" style="margin-top:6px"><button class="btn" type="button" data-action="测试连接">测试连接</button><span class="spacer"></span><button class="btn" type="button" id="cancelConnModal">取消</button><button class="btn primary" type="button" id="saveConnModal">保存连接</button></div>
+  </div>
+</div>
+
+<!-- 退出登录：破坏性操作必须确认 -->
+<div class="modal-overlay" id="logoutModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="logoutModalTitle">
+    <div class="card-head"><h3 id="logoutModalTitle">退出 CodeBuddy 账号</h3><span class="spacer"></span><button class="btn small" type="button" id="closeLogoutModal" aria-label="关闭">×</button></div>
+    <p class="hint">临时启动一次 CLI 执行 <span class="mono">/logout</span>，退出当前平台账号；后续使用需重新登录。本机与每台 Ubuntu 各需操作一次。</p>
+    <div class="card-head" style="margin-top:14px"><span class="spacer"></span><button class="btn" type="button" id="cancelLogout">取消</button><button class="btn danger" type="button" id="confirmLogout">确认退出</button></div>
+  </div>
+</div>
+
+<p class="footnote">方案确认后再落到 React 组件：左栏分组 + Agent 三标签页；providers 迁入 Claude 页；CodeBuddy 页保留平台 Auth / 账号切换 / 远程安装 / 原生模型费率 / 官网积分入口；连接与自检仅本机；关于页移除压缩规则、新增内置帮助入口。</p>
+
+<script>
+(function(){
+  var $ = function(s,root){return (root||document).querySelector(s)};
+  var $$ = function(s,root){return Array.prototype.slice.call((root||document).querySelectorAll(s))};
+  var live = $('#live');
+
+  function showSection(id, agent){
+    $$('.rail-item').forEach(function(b){
+      var on = b.dataset.section===id && (agent===undefined || b.dataset.agent===agent || (agent==='overview' && b.dataset.agent===undefined));
+      b.classList.toggle('active',on);
+      if(on) b.setAttribute('aria-current','true'); else b.removeAttribute('aria-current');
+    });
+    $$('.panel').forEach(function(p){p.hidden = p.dataset.panel!==id});
+    if(id==='agents') showAgentTab(agent||'overview');
+  }
+  function showAgentTab(name){
+    $$('[data-agent-tab]').forEach(function(b){b.setAttribute('aria-selected',String(b.dataset.agentTab===name))});
+    $$('[data-agent-panel]').forEach(function(p){p.hidden = p.dataset.agentPanel!==name});
+    if(name==='claude' && location.hash==='#providers'){ setTimeout(function(){$('#providersCard').scrollIntoView({block:'start'})},0); location.hash=''; }
+  }
+  $$('.rail-item').forEach(function(b){
+    b.addEventListener('click',function(){showSection(b.dataset.section,b.dataset.agent)});
+  });
+  $$('[data-agent-tab]').forEach(function(b){
+    b.addEventListener('click',function(){showAgentTab(b.dataset.agentTab)});
+  });
+  function showSkillTab(name){
+    $$('[data-skill-tab]').forEach(function(b){b.setAttribute('aria-selected',String(b.dataset.skillTab===name))});
+    $$('[data-skill-panel]').forEach(function(p){p.hidden=p.dataset.skillPanel!==name});
+  }
+  $$('[data-skill-tab]').forEach(function(b){
+    b.addEventListener('click',function(){showSkillTab(b.dataset.skillTab)});
+  });
+  $$('.scope-tab').forEach(function(b){
+    b.addEventListener('click',function(){
+      $$('.scope-tab').forEach(function(x){x.classList.remove('active');x.setAttribute('aria-selected','false')});
+      b.classList.add('active');b.setAttribute('aria-selected','true');
+      var isLocal=b.dataset.scope==='本机';
+      $('.dialog').dataset.scope=isLocal?'local':'remote';
+      $('#scopeNote').textContent='数据源：'+(isLocal?'本机 settings.json':'Ubuntu ~/.cwb + 远端 settings');
+      $('#notifyScopePill').textContent=isLocal?'本机':b.dataset.scope;
+      // 连接与自检只属于本机：切到远程时自动离开该页，避免看到不该操作的入口
+      if(!isLocal && $('#content .panel:not([hidden])') && $('#content .panel:not([hidden])').dataset.panel==='connections'){
+        showSection('agents','overview');
+      }
+      live.textContent='作用域已切换为 '+b.dataset.scope+(isLocal?'（连接与自检可用）':'（连接与自检已隐藏）')+'（原型演示）';
+    });
+  });
+  $('#themeToggle').addEventListener('click',function(){
+    var light=document.documentElement.getAttribute('data-theme')==='light';
+    document.documentElement.setAttribute('data-theme',light?'dark':'light');
+    this.textContent=light?'切换浅色主题':'切换深色主题';
+    live.textContent='已切换为'+(light?'深色':'浅色')+'主题（原型演示）';
+  });
+  $$('input[name="defaultAgent"]').forEach(function(r){
+    r.addEventListener('change',function(){
+      $$('[data-choice]').forEach(function(l){
+        var on=l.dataset.choice===r.value;
+        l.classList.toggle('active',on);
+        $('.state',l).textContent=on?'当前默认':'设为默认';
+      });
+      $('#agentSummary').textContent='默认 '+r.value;
+      live.textContent='默认 Agent 已设为 '+r.value+'（原型演示）';
+    });
+  });
+  var ctx=$('#ctxWindow'), ctxMsg=$('#ctxMsg');
+  ctx.addEventListener('blur',function(){
+    var n=Number(ctx.value);
+    if(!isFinite(n)||n<10000||n>2000000){ctx.value='200000';ctxMsg.textContent='数值超出范围，已回退缺省 200,000';}
+    else{ctx.value=String(Math.round(n));ctxMsg.textContent='已保存：'+Math.round(n).toLocaleString()+' token（原型演示）';}
+  });
+  var connModal=$('#connModal');
+  function syncConnAuth(){
+    var isKey=$('#connAuth').value==='key';
+    $$('[data-auth="key"]').forEach(function(r){r.hidden=!isKey});
+    $$('[data-auth="password"]').forEach(function(r){r.hidden=isKey});
+  }
+  $('#connAuth').addEventListener('change',syncConnAuth);
+  syncConnAuth();
+  function setConnModal(open){connModal.hidden=!open;if(open)$('#connName').focus()}
+  $('#newConnBtn').addEventListener('click',function(){setConnModal(true)});
+  $('#closeConnModal').addEventListener('click',function(){setConnModal(false)});
+  $('#cancelConnModal').addEventListener('click',function(){setConnModal(false)});
+  $('#saveConnModal').addEventListener('click',function(){
+    setConnModal(false);live.textContent='原型演示：连接已保存，可到「连接与自检」自检并在作用域条切换';
+  });
+  connModal.addEventListener('mousedown',function(e){if(e.target===connModal)setConnModal(false)});
+  $('#skillSearchBtn').addEventListener('click',function(){
+    $('#skillResults').hidden=false;
+    live.textContent='原型演示：在线搜索完成，选择目标后点「导入」';
+  });
+  $$('[data-agent-install]').forEach(function(b){
+    b.addEventListener('click',function(){
+      var row=b.closest('.provider-row'), target=b.dataset.agentInstall;
+      var badge=$$('.badge',row).filter(function(x){return x.textContent.indexOf(target)===0})[0];
+      if(badge){badge.className='badge yes';badge.textContent=target+' ✓'}
+      var next=b.nextElementSibling;
+      if(next && next.classList.contains('pill')){next.className='pill';next.textContent='已对齐';b.remove()}
+      var left=$$('#skillMismatch').textContent;
+      if(left.indexOf('2 个')===0){$('#skillMismatch').textContent='1 个技能未对齐'}
+      else if(left.indexOf('1 个')===0){$('#skillMismatch').textContent='已对齐';$('#skillMismatch').className='pill'}
+    });
+  });
+  // CodeBuddy 账号：仅「所有任务窗口已关闭」时可用，临时启动一次 CLI 执行命令
+  var accountMsg=$('#accountMsg'), windowsClosed=$('#cbWindowsClosed');
+  function setAccountMsg(text,warn){accountMsg.textContent=text;accountMsg.className='inline-msg'+(warn?' warn-msg':'')}
+  function syncAccountGate(){
+    var on=windowsClosed.checked;
+    $('#switchAccountBtn').disabled=!on;
+    $('#logoutBtn').disabled=!on;
+    setAccountMsg(on?'可操作（原型演示）':'先关闭所有 CodeBuddy 任务窗口',!on);
+  }
+  windowsClosed.addEventListener('change',syncAccountGate);
+  syncAccountGate();
+  $('#switchAccountBtn').addEventListener('click',function(){
+    setAccountMsg('已临时启动 CLI 执行 /login（原型演示）；按原生界面选账号并完成浏览器认证');
+  });
+  var logoutModal=$('#logoutModal');
+  function setLogoutModal(open){logoutModal.hidden=!open}
+  $('#logoutBtn').addEventListener('click',function(){setLogoutModal(true)});
+  $('#closeLogoutModal').addEventListener('click',function(){setLogoutModal(false)});
+  $('#cancelLogout').addEventListener('click',function(){setLogoutModal(false)});
+  $('#confirmLogout').addEventListener('click',function(){
+    setLogoutModal(false);
+    setAccountMsg('已临时启动 CLI 执行 /logout（原型演示）');
+  });
+  logoutModal.addEventListener('mousedown',function(e){if(e.target===logoutModal)setLogoutModal(false)});
+  $$('[data-action]').forEach(function(b){
+    b.addEventListener('click',function(){
+      live.textContent='原型演示：'+b.dataset.action+'（此处将触发真实操作）';
+      var a=b.dataset.action, out=$('#webhookResult');
+      if(a==='保存 webhook 配置'||a==='测试推送') out.textContent=(a==='测试推送'?'测试推送成功':'配置已保存')+'（原型演示）';
+    });
+  });
+})();
+</script>
+</body>
+</html>

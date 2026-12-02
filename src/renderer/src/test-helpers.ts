@@ -218,6 +218,8 @@ export function installCwbMock(
     // v1.3：CWBApi 新增 platform——mock 钉死 'win32'（组件按平台分支的行为在
     // 测试里保持 Windows 语义，跨平台分支由 platform.test.ts 单测覆盖）
     platform: 'win32',
+    // v2.4.1 内置帮助：测试默认返回简短文本，断言可覆盖
+    helpGet: vi.fn(async () => ({ text: '# 使用帮助\n\n测试内容' })),
     ptyCallbacks,
     taskUpdateCallbacks,
     activityCallbacks,
@@ -259,10 +261,13 @@ export function installCwbMock(
     ),
     // 返回记录保留原任务的 projectId/name 等字段（真实 API 返回完整记录；
     // S6 起侧栏「最近」区块按 projectId 关联项目，孤儿记录会污染断言）
-    resumeTask: vi.fn(async (taskId: string) => {
+    resumeTask: vi.fn(async (taskId: string, _cold?: boolean) => {
       const orig = tasks.find((x) => x.id === taskId)
       return makeTask({ ...orig, id: taskId, status: 'running' })
     }),
+    // R1/R2：缺省非陈旧、压缩注入成功（具体用例按需 mockResolvedValue）
+    resumeRiskCheck: vi.fn(async () => ({ stale: false, tokens: null, idleMs: 0 })),
+    wrapupCompact: vi.fn(async () => undefined),
     stopTask: vi.fn(async (_taskId: string) => {}),
     removeTask: vi.fn(async (_taskId: string, _opts: { deleteWorktree: boolean }) => {}),
     renameTask: vi.fn(async (taskId: string, name: string) => {
@@ -344,6 +349,8 @@ export function installCwbMock(
     getClaudeVersionInfo: vi.fn(async () => ({ version: '2.1.301', path: 'C:\\claude.cmd' })),
     checkClaudeUpdate: vi.fn(async () => ({ current: '2.1.301', latest: '2.1.304', upToDate: false })),
     installClaudeCli: vi.fn(async () => ({ commandId: 'install-test' })),
+    installCodebuddyCli: vi.fn(async () => ({ commandId: 'cb-install-test' })),
+    codebuddyAccountCommand: vi.fn(async () => ({ commandId: 'cb-account-test' })),
     getNotifyConfig: vi.fn(async () => ({ url: '', enabled: false, channel: 'wecom' } as NotifyConfig)),
     setNotifyWebhook: vi.fn(async (url: string, enabled: boolean) => ({ url, enabled, channel: 'wecom' } as NotifyConfig)),
     sendTestNotify: vi.fn(async () => ({ ok: true })),

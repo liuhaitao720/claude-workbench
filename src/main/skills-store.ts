@@ -44,6 +44,10 @@ export interface SkillsStoreOptions {
   projects?: () => ReadonlyArray<{ id: string; dir: string }>
   /** 插件 skill 来源（缺省按真实 ~/.claude；测试注入 temp 主目录） */
   pluginSkills?: PluginSkills
+  /** 是否纳入插件来源（CodeBuddy 无 claude 插件机制 → false） */
+  plugins?: boolean
+  /** VM 侧 skills 相对 HOME 的路径（claude=.claude/skills；codebuddy=.codebuddy/skills） */
+  remoteSkillsDir?: string
 }
 
 function defaultUserRoot(): string {
@@ -75,7 +79,7 @@ export class SkillsStore {
         out.push(describeSkillDir(dir, 'project', project.id))
       }
     }
-    out.push(...this.pluginSkills.list())
+    if (this.opts.plugins !== false) out.push(...this.pluginSkills.list())
     return out
   }
 
@@ -88,14 +92,14 @@ export class SkillsStore {
   async listRemote(connection: ConnectionManager, connectionId: string): Promise<SkillInfo[]> {
     const reader = await openRemoteClaudeHome(connection, connectionId)
     const out: SkillInfo[] = []
-    const userRoot = `${reader.home}/.claude/skills`
+    const userRoot = `${reader.home}/${this.opts.remoteSkillsDir ?? '.claude/skills'}`
     for (const name of await reader.listDirs(userRoot)) {
       const dir = `${userRoot}/${name}`
       const text = await reader.readTextFile(`${dir}/SKILL.md`)
       if (text === null) continue // 无 SKILL.md 的目录不是 skill（同本机扫描语义）
       out.push(describeSkillFromText(dir, 'user', text))
     }
-    out.push(...(await this.pluginSkills.listRemote(reader)))
+    if (this.opts.plugins !== false) out.push(...(await this.pluginSkills.listRemote(reader)))
     return out
   }
 

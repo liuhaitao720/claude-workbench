@@ -269,6 +269,16 @@ export function ConnectionsSection({
                       {c.user}@{c.host}:{c.port}
                     </span>
                     <span className="provider-actions">
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => {
+                          if (st === 'connected') void disconnectFlow(c.id)
+                          else void connectFlow(c.id)
+                        }}
+                      >
+                        {st === 'connected' ? t('conn.menu.disconnect') : t('conn.menu.connect')}
+                      </button>
                       <button type="button" className="btn small" onClick={() => startEdit(c)}>
                         {t('common.edit')}
                       </button>

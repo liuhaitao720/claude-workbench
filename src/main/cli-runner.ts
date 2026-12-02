@@ -5,6 +5,7 @@ import { spawn as ptySpawn, type IPty } from 'node-pty'
 import type { CliOutputEvent } from '../shared/types'
 import { translate, type Language } from '../shared/i18n'
 import { buildClaudeEnv, resolveClaudeCommand } from './pty-manager'
+import { resolveCodebuddyCommand } from './agents/codebuddy'
 import { IS_WIN, killTreeSync, nativeInstallTemplateFor, npmInstallTemplateFor } from './platform'
 import type { ConnectionManager } from './ssh/connection-manager'
 import { compareSemver, extractSemver, fetchLatestFromRegistry, type ClaudeUpdateInfo } from './claude-version'
@@ -515,13 +516,20 @@ export async function remoteHomeOf(
  *   （npm 为 `#!/usr/bin/env node` 脚本——root 的 PATH 无 nvm bin 则解析失败）
  * - -k 强制重新认证（不吃 sudo 时间戳缓存，stdin 语义稳定）
  */
-export function buildRemoteNpmInstallCommand(npmPath: string, pwFile?: string): string {
+export const CLAUDE_NPM_PACKAGE = '@anthropic-ai/claude-code'
+export const CODEBUDDY_NPM_PACKAGE = '@tencent-ai/codebuddy-code'
+
+export function buildRemoteNpmInstallCommand(
+  npmPath: string,
+  pwFile?: string,
+  pkg: string = CLAUDE_NPM_PACKAGE
+): string {
   const binDir = posixPath.dirname(npmPath)
   const envPath = `${binDir}:/usr/local/bin:/usr/bin:/bin`
-  const core = `${posixQuote(npmPath)} install -g @anthropic-ai/claude-code`
+  const core = `${posixQuote(npmPath)} install -g ${pkg}`
   if (pwFile === undefined) {
     // npm 落在用户可写前缀（如 nvm/~/.npm-global）——无需提权
-    return bashIcCommand([npmPath, 'install', '-g', '@anthropic-ai/claude-code'])
+    return bashIcCommand([npmPath, 'install', '-g', pkg])
   }
   return (
     `sudo -S -p '' -k env PATH=${posixQuote(envPath)} ${core} < ${posixQuote(pwFile)}; ` +
@@ -553,17 +561,14 @@ export interface InstallClaudeCliRemoteOptions {
  *   nvm 目录会留下 root 属主文件，后续自更新必坏——不提权）；系统前缀才走
  *   sudo -S（mktemp 0600 密码文件 + stdin 重定向，命令串不含密码；见 buildRemoteNpmInstallCommand）
  */
-export async function installClaudeCliRemote(
+async function installNpmPackageRemote(
   runner: CliRunner,
   connection: ConnectionManager,
   connectionId: string,
-  method: 'native' | 'npm',
-  opts: InstallClaudeCliRemoteOptions = {}
+  pkg: string,
+  opts: InstallClaudeCliRemoteOptions
 ): Promise<{ commandId: string }> {
   const lang = opts.language?.() ?? 'zh'
-  if (method === 'native') {
-    return runner.runRawRemote(connection, connectionId, buildRemoteNativeInstallCommand())
-  }
   const npmPath = await remoteWhich(connection, connectionId, 'npm')
   if (npmPath === '') {
     throw new Error(translate(lang, 'cli.errNoRemoteNpm'))
@@ -572,7 +577,7 @@ export async function installClaudeCliRemote(
   // npm 落在 $HOME 前缀下（nvm/~/.npm-global 等用户可写）→ 不提权（root 写用户
   // nvm 目录留 root 属主文件，后续用户态自更新必坏）；系统前缀才走 sudo -S
   if (npmPath.startsWith(`${home}/`)) {
-    return runner.runRawRemote(connection, connectionId, buildRemoteNpmInstallCommand(npmPath))
+    return runner.runRawRemote(connection, connectionId, buildRemoteNpmInstallCommand(npmPath, undefined, pkg))
   }
   if (opts.password === undefined || opts.password === '') {
     throw new Error(translate(lang, 'cli.errNoSudoPassword'))
@@ -597,6 +602,59 @@ export async function installClaudeCliRemote(
   return runner.runRawRemote(
     connection,
     connectionId,
-    buildRemoteNpmInstallCommand(npmPath, pwFile)
+    buildRemoteNpmInstallCommand(npmPath, pwFile, pkg)
   )
+}
+
+/** 远端安装/更新 claude CLI（native 官方安装器 / npm 固定模板）——输出回投 cli-output */
+export async function installClaudeCliRemote(
+  runner: CliRunner,
+  connection: ConnectionManager,
+  connectionId: string,
+  method: 'native' | 'npm',
+  opts: InstallClaudeCliRemoteOptions = {}
+): Promise<{ commandId: string }> {
+  if (method === 'native') {
+    return runner.runRawRemote(connection, connectionId, buildRemoteNativeInstallCommand())
+  }
+  return installNpmPackageRemote(runner, connection, connectionId, CLAUDE_NPM_PACKAGE, opts)
+}
+
+/**
+ * v2.4.2 远端安装 CodeBuddy CLI（复用 claude 的 SSH 通道与安全模型）：
+ * npm 路径探测 → 用户前缀免 sudo / 系统前缀 sudo -S（密码经 mktemp 0600 + SFTP 写文件 +
+ * stdin 重定向，绝不进命令串）；包为 @tencent-ai/codebuddy-code。
+ */
+export async function installCodebuddyCliRemote(
+  runner: CliRunner,
+  connection: ConnectionManager,
+  connectionId: string,
+  opts: InstallClaudeCliRemoteOptions = {}
+): Promise<{ commandId: string }> {
+  return installNpmPackageRemote(runner, connection, connectionId, CODEBUDDY_NPM_PACKAGE, opts)
+}
+
+/** 本机安装 CodeBuddy CLI（固定 npm 模板，不经用户命令白名单面） */
+export function installCodebuddyCliLocal(runner: CliRunner): Promise<{ commandId: string }> {
+  const template = npmInstallTemplateFor(process.platform)
+  const args = template.args
+    .filter((a) => !a.startsWith('--allow-scripts=')) // 该 flag 只对 claude-code postinstall 必要
+    .map((a) => (a === CLAUDE_NPM_PACKAGE ? CODEBUDDY_NPM_PACKAGE : a))
+  return runner.spawnFixed(template.file, args)
+}
+
+/**
+ * v2.4.2：一次性执行 CodeBuddy 账号命令（/login 切换账号、/logout 退出）。
+ * 复用隐藏命令执行器的受控参数面——命令字由本函数固定，不接受自由输入；
+ * 输出回投 cli-output（浏览器认证所需的地址就在输出里），不写任务终端。
+ */
+export async function runCodebuddyAccountCommand(
+  runner: CliRunner,
+  command: '/login' | '/logout'
+): Promise<{ commandId: string }> {
+  const bin = await resolveCodebuddyCommand()
+  if (IS_WIN) {
+    return runner.spawnFixed('cmd.exe', ['/c', `chcp 65001>nul&&${bin}`, command])
+  }
+  return runner.spawnFixed(bin, [command])
 }

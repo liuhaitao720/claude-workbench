@@ -5,8 +5,7 @@ import { useI18n } from '../i18n'
  * v1.7.0 设置中心作用域条（用户确认的原型：顶部切换——本机 | 各连接 | ＋新建）：
  * - tab 集 = 连接档案列表（动态增删——删除连接即删除作用域）
  * - 状态点=连接四态胶囊同源（绿=已连接；灰=其余）
- * - ＋新建 = 进入 '__new__' 伪作用域（rail 仅「连接与自检」，ConnectionsSection
- *   直接展开新建表单；保存成功由调用方切到新档案作用域，取消回落本机）
+ * - v2.4.1：移除「＋新建」伪作用域；连接档案只在本机作用域维护，新建从「连接与自检」页进入
  * - 右侧常显当前作用域数据源提示（本机 userData / VM ~/.cwb——结构性消灭
  *   "不知道在编辑哪侧"）
  */
@@ -59,14 +58,6 @@ export function SettingsScopeBar() {
           </button>
         )
       })}
-      <button
-        type="button"
-        className="scope-tab add"
-        onClick={() => setSettingsScope(NEW_SCOPE)}
-        title={t('settings.scopeAddTitle')}
-      >
-        ＋
-      </button>
       <span className="scope-src">{source}</span>
     </div>
   )

@@ -13,6 +13,7 @@ import type {
   AgentSpawnArgsCtx,
   AgentUsageSnapshot
 } from '../../shared/types'
+import { usageSampleKey } from '../../shared/usage-sample-key'
 import { IS_WIN } from '../platform'
 import { buildCodebuddyEnv, CODEBUDDY_SESSION_MARKERS } from './codebuddy-env'
 
@@ -67,6 +68,8 @@ export function parseCodebuddyUsageLine(line: string): AgentUsageSnapshot | null
   if (line === '' || !line.includes('"usage"')) return null
   try {
     const o = JSON.parse(line) as {
+      id?: string
+      uuid?: string
       type?: string
       message?: {
         usage?: {
@@ -76,7 +79,7 @@ export function parseCodebuddyUsageLine(line: string): AgentUsageSnapshot | null
           cache_creation_input_tokens?: number
         }
       }
-      providerData?: { model?: string; requestModelId?: string }
+      providerData?: { model?: string; requestModelId?: string; messageId?: string }
     }
     if (o.type !== 'function_call' && o.type !== 'message') return null
     const u = o.message?.usage
@@ -89,6 +92,8 @@ export function parseCodebuddyUsageLine(line: string): AgentUsageSnapshot | null
     return {
       tokens: input,
       model,
+      // 同一 messageId 的多条记录只观察一次（conversationRequestId 跨多步，不可作键）
+      sampleKey: usageSampleKey(line, o.providerData?.messageId, o.id, o.uuid),
       requestTokens: Math.max(0, input - cacheRead - cacheWrite),
       outputTokens: output,
       cacheReadTokens: cacheRead,

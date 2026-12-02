@@ -1,6 +1,7 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { AppSettings } from '../shared/types'
 import { isDesktopNotifyFlagsLike, resolveDesktopNotifyFlags } from '../shared/desktop-notify'
+import { normalizeContextWindowTokens } from '../shared/context-window'
 
 export interface AppSettingsChange {
   (settings: AppSettings): void
@@ -90,7 +91,13 @@ export class AppSettingsStore {
           ...(rec['downloadMode'] === 'ask' ? { downloadMode: 'ask' as const } : {}),
           ...(typeof rec['downloadPerConnection'] === 'boolean'
             ? { downloadPerConnection: rec['downloadPerConnection'] }
-            : {})
+            : {}),
+          // v2.4.0 上下文窗口（缺省不落键=200k；非法值归一为缺省而非原样回读）
+          ...(rec['contextWindowTokens'] !== undefined
+            ? { contextWindowTokens: normalizeContextWindowTokens(rec['contextWindowTokens']) }
+            : {}),
+          // v2.4.2 仅压缩不交接（缺省不落键=false；非法值回缺省）
+          ...(typeof rec['compactOnly'] === 'boolean' ? { compactOnly: rec['compactOnly'] } : {})
         }
       }
     } catch {
@@ -106,6 +113,10 @@ export class AppSettingsStore {
     // 此前 set 无任何校验，脏值会原样落盘
     if (patch.desktopNotify !== undefined) {
       next.desktopNotify = resolveDesktopNotifyFlags(patch.desktopNotify)
+    }
+    // v2.4.0：上下文窗口写前归一（10k–2M，非法回缺省；undefined 视为不改动）
+    if (patch.contextWindowTokens !== undefined) {
+      next.contextWindowTokens = normalizeContextWindowTokens(patch.contextWindowTokens)
     }
     const tmp = `${this.file}.tmp`
     writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')

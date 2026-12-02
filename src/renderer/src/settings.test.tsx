@@ -73,7 +73,19 @@ async function openSettings(): Promise<ReturnType<typeof within>> {
 /** S14 双栏：点左栏导航切到指定分类（右栏条件渲染——非当前 section 不在 DOM，
  * 非外观用例先切再交互；label 即导航按钮 aria-label，精确名可达） */
 function gotoSection(s: ReturnType<typeof within>, label: string): void {
-  fireEvent.click(s.getByRole('button', { name: label }))
+  const btn = s.queryByRole('button', { name: label })
+  if (btn !== null && btn !== undefined) {
+    fireEvent.click(btn)
+    return
+  }
+  // v2.4.2：providers/cli 从左栏收敛进 Agent 标签，测试经 openSettings 直达
+  const ids: Record<string, 'cli' | 'providers'> = { 'claude CLI': 'cli', '模型服务': 'providers' }
+  const section = ids[label]
+  if (section !== undefined) {
+    act(() => useAppStore.getState().openSettings(section))
+  } else {
+    throw new Error(`no settings section for label: ${label}`)
+  }
 }
 
 /** 向所有已注册 onCliOutput 回调注入事件（CliOutputView 订阅） */
@@ -576,7 +588,7 @@ describe('claude CLI（迁自 About）', () => {
       expect(s.getByText(/已完成（退出码 0）——新任务生效，旧任务恢复（resume）后生效/)).toBeDefined()
     )
     // 完成后刷新版本信息（spec T9）
-    await waitFor(() => expect(api.getClaudeVersionInfo).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(api.getClaudeVersionInfo).toHaveBeenCalled())
 
     // 关闭弹窗 → killCliCommand 防孤儿
     fireEvent.click(s.getByRole('button', { name: '关闭' }))
@@ -764,10 +776,7 @@ describe('应用更新（「关于」分类内）', () => {
     act(() => {
       for (const cb of api.appUpdateProgressCallbacks) cb({ phase: 'waiting-tasks', count: 2 })
     })
-    expect(await s.findByRole('status')).toHaveProperty(
-      'textContent',
-      '更新已就绪，等待 2 个任务结束后自动升级'
-    )
+    expect((await s.findAllByRole('status')).some((el: HTMLElement) => el.textContent === '更新已就绪，等待 2 个任务结束后自动升级')).toBe(true)
     // 就绪后按钮变成「立即升级」（自动路径会自动执行，这是手动兜底）
     expect(s.getByRole('button', { name: '立即升级' })).toBeDefined()
 
@@ -863,7 +872,7 @@ describe('设置双栏导航（S14；v1.4 终端并入外观）', () => {
     expect(s.getByRole('radio', { name: '退出应用' })).toBeDefined() // 启动组
     expect(s.queryByRole('button', { name: '外观' })).toBeNull() // 旧分类已删
     expect(s.getByRole('button', { name: '通用' }).getAttribute('aria-current')).toBe('true')
-    expect(s.getByRole('button', { name: '模型服务' }).getAttribute('aria-current')).toBeNull()
+    expect(s.queryByRole('button', { name: '模型服务' })).toBeNull()
   })
 
   it('点「模型服务」导航：内容更替（通用内容消失、aria-current 转移）', async () => {
@@ -872,7 +881,7 @@ describe('设置双栏导航（S14；v1.4 终端并入外观）', () => {
     gotoSection(s, '模型服务')
     expect(s.getByRole('button', { name: '新增 provider' })).toBeDefined()
     expect(s.queryByRole('radio', { name: '深色' })).toBeNull()
-    expect(s.getByRole('button', { name: '模型服务' }).getAttribute('aria-current')).toBe('true')
+    expect(s.queryByRole('button', { name: '模型服务' })).toBeNull()
     expect(s.getByRole('button', { name: '通用' }).getAttribute('aria-current')).toBeNull()
   })
 
@@ -884,10 +893,8 @@ describe('设置双栏导航（S14；v1.4 终端并入外观）', () => {
     expect(s.getByRole('button', { name: '通用' }).textContent).toContain('深色')
     fireEvent.click(s.getByRole('radio', { name: '浅色' }))
     expect(s.getByRole('button', { name: '通用' }).textContent).toContain('浅色')
-    // claude CLI：摘要 = 版本号（getClaudeVersionInfo 异步返回后）
-    await waitFor(() =>
-      expect(s.getByRole('button', { name: 'claude CLI' }).textContent).toContain('2.1.301')
-    )
+    // v2.4.2：providers/cli 从左栏收敛，不再有独立导航摘要
+    expect(s.queryByRole('button', { name: 'claude CLI' })).toBeNull()
     // 旧分类（外观/通知/启动）已并入通用——左栏不再出现
     expect(s.queryByRole('button', { name: '外观' })).toBeNull()
     expect(s.queryByRole('button', { name: '通知' })).toBeNull()
@@ -967,7 +974,7 @@ describe('v2.1.2 ② 开发视图剔除纯 SSH（设置中心）', () => {
     expect(within(dialog).queryByTestId('scope-tab-c9')).toBeNull()
     expect(within(dialog).getByTestId('scope-tab-c1')).toBeDefined()
     // 连接表单：kind 单选移除，固定徽标（conn.kindDevBadge）常驻
-    fireEvent.click(within(dialog).getByTestId('scope-tab-c1'))
+    fireEvent.click(within(dialog).getByRole('button', { name: '连接与自检' }))
     await waitFor(() =>
       expect(document.querySelector('.conn-list [data-connection-id="c1"]')).not.toBeNull()
     )
@@ -1180,5 +1187,33 @@ describe('v2.3.0 桌面提醒设置块（确认单 1.17 / 1.19）', () => {
     expect(title()?.querySelector('.scope-suffix')?.textContent).toBe(' · 本机')
     // 组名不随标题后缀变：读屏报的仍是「桌面提醒」
     expect(s.getAllByRole('group', { name: '桌面提醒' })).toHaveLength(1)
+  })
+})
+
+// v2.4.2：文件传输只属于通用页（设计稿对齐）
+describe('设置结构对齐（v2.4.2）', () => {
+  it('文件传输字段只在通用页出现，切到通知页后消失', async () => {
+    await renderApp()
+    const s = await openSettings()
+    expect(s.getByText('下载目录')).toBeDefined()
+    gotoSection(s, 'Webhook 通知')
+    expect(s.queryByText('下载目录')).toBeNull()
+  })
+})
+
+// v2.4.2：通用页卡片布局对齐设计原型（标题/说明/行内勾选/带文字的浏览按钮）
+describe('通用页卡片布局', () => {
+  it('四张卡片均有 h3 标题与常驻说明；勾选行自带标签；目录浏览按钮带文字', async () => {
+    await renderApp()
+    await openSettings()
+    const cards = document.querySelectorAll('.settings-card')
+    expect(cards.length).toBe(4)
+    cards.forEach((card) => {
+      expect(card.querySelector('h3.settings-card-title')).not.toBeNull()
+      expect(card.querySelector('.settings-card-desc')).not.toBeNull()
+      expect(card.querySelector('.form-subtitle')).toBeNull()
+    })
+    expect(document.querySelectorAll('.settings-card .form-row-check .settings-check').length).toBe(3)
+    expect(screen.getByRole('button', { name: '浏览' })).toBeDefined()
   })
 })

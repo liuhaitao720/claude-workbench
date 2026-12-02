@@ -115,3 +115,44 @@ describe('AppSettingsStore · v2.3.0 desktopNotify', () => {
     })
   })
 })
+
+/** v2.4.0 上下文窗口配置：缺省不落键、写后读回、非法值归一为 200k */
+describe('AppSettingsStore · contextWindowTokens', () => {
+  let dir: string
+  let file: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cwb-settings-window-'))
+    file = join(dir, 'settings.json')
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('缺省不落键（既有精确 toEqual 用例不受影响）', () => {
+    expect('contextWindowTokens' in new AppSettingsStore(file).get()).toBe(false)
+  })
+
+  it('写后读回：1M 窗口落盘并由新实例读回（等价重启）', () => {
+    const store = new AppSettingsStore(file)
+    expect(store.set({ contextWindowTokens: 1_000_000 }).contextWindowTokens).toBe(1_000_000)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ contextWindowTokens: 1_000_000 })
+    expect(new AppSettingsStore(file).get().contextWindowTokens).toBe(1_000_000)
+  })
+
+  it('非法值（越界/非数字）归一为缺省 200k，不原样落盘', () => {
+    writeFileSync(file, JSON.stringify({ contextWindowTokens: 100 }))
+    expect(new AppSettingsStore(file).get().contextWindowTokens).toBe(200_000)
+    const store = new AppSettingsStore(file)
+    store.set({ contextWindowTokens: -1 })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ contextWindowTokens: 200_000 })
+  })
+
+  // v2.4.2「仅压缩不交接」：缺省不落键=false，非法值回缺省，合法值往返
+  it('compactOnly 持久化：缺省 false；非法值忽略；true 重启可读回', () => {
+    const store = new AppSettingsStore(file)
+    expect(store.get().compactOnly).toBeUndefined()
+    store.set({ compactOnly: true })
+    expect(new AppSettingsStore(file).get().compactOnly).toBe(true)
+    writeFileSync(file, JSON.stringify({ compactOnly: 'yes' }))
+    expect(new AppSettingsStore(file).get().compactOnly).toBeUndefined()
+  })
+})

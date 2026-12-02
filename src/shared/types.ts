@@ -353,6 +353,15 @@ export interface TermLocalExitEvent {
 export interface TaskUsageSnapshot {
   tokens: number | null
   model: string | null
+  /** 任务空闲且输入框为空（R2 收工压缩提示的闸门；旧快照缺省按 false） */
+  idle?: boolean
+}
+
+/** R1：恢复前的冷回放风险 */
+export interface ResumeRiskResult {
+  stale: boolean
+  tokens: number | null
+  idleMs: number
 }
 
 /* ── Agent CLI 抽象层（P0；设计_设计_CodeBuddyCLI与Token治理方案.md §3）─────────
@@ -372,8 +381,8 @@ export interface AgentUsageSnapshot {
   outputTokens?: number | null
   cacheReadTokens?: number | null
   cacheWriteTokens?: number | null
-  /** 样本序号（单调增，供滚动基线用） */
-  sampleSeq?: number
+  /** 请求级采样键（msgId 语义；同键在 2s 轮询中只观察一次） */
+  sampleKey?: string
   /** 最近一次压缩时刻（epoch ms） */
   compactedAt?: number | null
 }
@@ -751,6 +760,16 @@ export interface AppSettings {
   sidebarCollapsedPersist?: boolean
   /** P3：新建任务默认 agent CLI（缺省 claude；旧数据零迁移） */
   defaultAgentId?: AgentId
+  /**
+   * v2.4.0 上下文窗口大小（token）：占用条百分比与 Token 治理压缩/交接阈值共用。
+   * 缺省不落键=200k；写入经 normalizeContextWindowTokens 白名单校验（10k–2M）。
+   */
+  contextWindowTokens?: number
+  /**
+   * 仅压缩不交接（缺省 false）：开启后不再提示「切换并交接」，
+   * 避免长任务进行中用摘要替代仍在生长的现场而丢信息；自动压缩照常。
+   */
+  compactOnly?: boolean
   /** 服务器节点折叠态（3.8=A：连接档案 id → 折叠/展开） */
   serverNodesCollapsed?: Record<string, boolean>
   /**
@@ -996,7 +1015,8 @@ export interface CWBApi {
    */
   createTask(projectId: string, name: string, opts: CreateTaskOptions): Promise<TaskRecord>
   /** 恢复任务：spawn claude --resume <sessionId> -n <当前name>（cwd 不变）；仅 stopped 状态可恢复 */
-  resumeTask(taskId: string): Promise<TaskRecord>
+  /** cold=true：用户确认仍要恢复陈旧会话——登记首采样排除 + 60s 压缩宽限（R1） */
+  resumeTask(taskId: string, cold?: boolean): Promise<TaskRecord>
   /** 停止任务：kill PTY → status='stopped' + onTaskUpdate 推送；quiet=关窗口停止不推送 */
   stopTask(taskId: string, opts?: StopTaskOptions): Promise<void>
   /** 删除任务（opts.deleteWorktree=true 时连带清理 worktree） */
@@ -1047,9 +1067,9 @@ export interface CWBApi {
 
   // ── skills（3，v0.5③）──────────────────────
   /** 全部 skill（用户级+项目级；项目级需先有项目记录） */
-  listSkills(cid?: string): Promise<SkillInfo[]>
+  listSkills(cid?: string, agentId?: 'claude' | 'codebuddy'): Promise<SkillInfo[]>
   /** 导入本地 skill 文件夹（复制到目标 scope；同名冲突报错） */
-  importSkillFolder(fromDir: string, target: { scope: 'user' | 'project'; projectId?: string }, cid?: string): Promise<SkillInfo>
+  importSkillFolder(fromDir: string, target: { scope: 'user' | 'project'; projectId?: string }, cid?: string, agentId?: 'claude' | 'codebuddy', fromRemote?: boolean): Promise<SkillInfo>
   /** 移除 skill（回收站 shell.trashItem；main 做 realpath 归属校验） */
   removeSkill(skill: SkillInfo, cid?: string): Promise<void>
 
@@ -1072,6 +1092,10 @@ export interface CWBApi {
   checkClaudeUpdate(cid?: string): Promise<{ current: string; latest: string; upToDate: boolean; degraded?: boolean }>
   /** 下载安装 claude CLI（固定模板：native=官方安装器 / npm=npm install -g；输出走 onCliOutput） */
   installClaudeCli(method: 'native' | 'npm', cid?: string): Promise<{ commandId: string }>
+  /** v2.4.2 安装 CodeBuddy CLI（本机固定 npm 模板 / 远程 sudo -S 通道；输出走 onCliOutput） */
+  installCodebuddyCli(cid?: string): Promise<{ commandId: string }>
+  /** v2.4.2 一次性执行 CodeBuddy 账号命令（/login 切换账号、/logout 退出；输出走 onCliOutput） */
+  codebuddyAccountCommand(command: '/login' | '/logout'): Promise<{ commandId: string }>
 
   // ── 应用设置（2，v0.9）─────────────────────
   /** 读取 main 侧应用设置（关闭行为/自启） */
@@ -1094,6 +1118,10 @@ export interface CWBApi {
    * 终端输出属不可信内容，OSC 8/WebLinks 链接必须经此出口而非 window.open。
    */
   openExternal(url: string): Promise<boolean>
+
+  // ── 内置使用帮助（v2.4.1）──────────────────
+  /** 读取随版本打包的 docs/使用帮助.md；失败时 text='' 并给 error（不抛异常） */
+  helpGet(): Promise<{ text: string; error?: string }>
 
   // ── 应用自更新（3+1 事件，v1.1.0）──────────
   /**
@@ -1409,5 +1437,9 @@ export interface CWBApi {
   modelsDetectGet(taskId: string): Promise<ModelsDetectResult>
   /** 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json） */
   deliverablesGet(taskId: string): Promise<DeliverablesResult>
+  /** R1：恢复前陈旧会话风险（空闲>5min 且上下文>100k） */
+  resumeRiskCheck(taskId: string): Promise<ResumeRiskResult>
+  /** R2：收工前压缩（任务空闲时注入 /compact） */
+  wrapupCompact(taskId: string): Promise<void>
   reportSmoke(payload: string): void
 }

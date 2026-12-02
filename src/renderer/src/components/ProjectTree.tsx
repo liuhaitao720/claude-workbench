@@ -6,6 +6,7 @@ import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { useEscapeClose } from '../hooks/useEscapeClose'
 import { TaskStatusDot } from './TaskStatusDot'
+import { AgentLogo } from './AgentLogo'
 import { SidebarMenu } from './SidebarMenu'
 import type { MenuItemDef } from './SidebarMenu'
 import { connStateText } from './statusVisual'
@@ -852,8 +853,8 @@ const TaskRow = memo(function TaskRow({
             title={task.cwd}
           >
             <span className="task-name">{task.name}</span>
-            {/* 2026-12-01：任务行区分 agent CLI。徽标=类型（非状态），文案即完整值；
-                aria-label 暴露完整名、title 补充，视觉不只靠颜色（ui-ux-pro-max §5/§9）。 */}
+            {/* 2026-12-02：任务行用官方 agent logo 区分 CLI；完整名仍进 aria-label/title，
+                读屏与悬停不依赖图形（ui-ux-pro-max §5/§9）。 */}
             <span
               className="agent-chip"
               data-agent={agentId}
@@ -861,7 +862,7 @@ const TaskRow = memo(function TaskRow({
               aria-label={agentBadgeTitle}
               title={agentBadgeTitle}
             >
-              {agentLabel}
+              <AgentLogo agentId={agentId} size={12} />
             </span>
             <ElapsedChip status={task.status} since={task.lastActiveAt} />
             {task.skipPermissions === true && (

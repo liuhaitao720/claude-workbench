@@ -80,14 +80,39 @@ export async function uploadDirRemote(
   return { files: files.length }
 }
 
-/** 导入远程 skill：上传到 VM ~/.claude/skills/<basename(localDir)>，返回 VM 侧路径 */
+/** 导入远程 skill：上传到 VM <agent skills 根>/<basename(localDir)>，返回 VM 侧路径 */
 export async function importRemoteSkillFolder(
   mgr: ConnectionManager,
   cid: string,
-  localDir: string
+  localDir: string,
+  agentId: 'claude' | 'codebuddy' = 'claude'
 ): Promise<string> {
   const home = await remoteHome(mgr, cid)
-  const dest = `${home}/.claude/skills/${basename(localDir)}`
+  const root = agentId === 'codebuddy' ? `${home}/.codebuddy/skills` : `${home}/.claude/skills`
+  const dest = `${root}/${basename(localDir)}`
   await uploadDirRemote(mgr, cid, localDir, dest)
+  return dest
+}
+
+/**
+ * v2.4.2：远程「技能 × Agent 矩阵」安装——源目录在 VM 上（listRemote 返回 VM 路径），
+ * 不能用 uploadDirRemote（那会拿 VM 路径去读本机 fs，静默失败）。改为在 VM 内 cp -R。
+ */
+export async function copyRemoteSkillFolder(
+  mgr: ConnectionManager,
+  cid: string,
+  remoteSrcDir: string,
+  agentId: 'claude' | 'codebuddy' = 'claude'
+): Promise<string> {
+  const home = await remoteHome(mgr, cid)
+  const root = agentId === 'codebuddy' ? `${home}/.codebuddy/skills` : `${home}/.claude/skills`
+  const dest = `${root}/${basename(remoteSrcDir)}`
+  const cmd =
+    `test -d ${posixQuote(remoteSrcDir)} && test ! -e ${posixQuote(dest)} && ` +
+    `mkdir -p ${posixQuote(root)} && cp -R ${posixQuote(remoteSrcDir)} ${posixQuote(dest)} && printf ok`
+  const r = await mgr.exec(cid, cmd)
+  if (r.code !== 0 || !r.stdout.includes('ok')) {
+    throw new Error(r.stderr.trim() !== '' ? r.stderr.trim() : `remote skill copy failed (exit ${r.code})`)
+  }
   return dest
 }

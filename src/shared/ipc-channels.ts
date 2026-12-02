@@ -27,6 +27,8 @@ const HANDLE = {
   VersionGet: 'cwb:version:get',
   UpdateCheck: 'cwb:update:check',
   InstallCli: 'cwb:install:cli',
+  InstallCodebuddyCli: 'cwb:install:codebuddy-cli',
+  CodebuddyAccountCommand: 'cwb:codebuddy:account-command',
   NotifyGet: 'cwb:notify:get',
   NotifySet: 'cwb:notify:set',
   NotifyTest: 'cwb:notify:test',
@@ -52,6 +54,8 @@ const HANDLE = {
   AppUpdateInstall: 'cwb:app-update:install',
   // v1.1.0 claude CLI 更新说明（检查更新后拉取 GitHub CHANGELOG 区间）
   ClaudeChangelogGet: 'cwb:claude-changelog:get',
+  // v2.4.1 内置使用帮助（随版本打包的 Markdown，应用内只读展示）
+  HelpGet: 'cwb:help:get',
   // v1.2.0 skill 在线搜索/安装（读本机 marketplace 目录 + claude plugin install）
   SkillSearch: 'cwb:skill:search',
   SkillMarketplaces: 'cwb:skill:marketplaces',
@@ -133,6 +137,10 @@ const HANDLE = {
   ModelsDetectGet: 'cwb:models-detect:get',
   /** 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json） */
   DeliverablesGet: 'cwb:deliverables:get',
+  /** R1：恢复前陈旧会话风险检查（空闲>TTL 且上下文>100k） */
+  ResumeRiskCheck: 'cwb:resume-risk:check',
+  /** R2：收工前压缩（任务条手动注入 /compact） */
+  WrapupCompact: 'cwb:wrapup:compact',
   /** T1：上下文交接动作 */
   HandoffCreate: 'cwb:handoff:create',
   HandoffSnooze: 'cwb:handoff:snooze',

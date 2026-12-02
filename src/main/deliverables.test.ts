@@ -1,6 +1,7 @@
 // 2026-12-01 所有者指令：交付清单解析（main 纯函数单测）
 import { describe, expect, it } from 'vitest'
-import { parseDeliverables, sortByMtimeDesc } from './deliverables'
+import { join } from 'node:path'
+import { discoverOutputArtifacts, parseDeliverables, sortByMtimeDesc } from './deliverables'
 
 describe('交付清单解析（.cwb/deliverables.json，宽容格式）', () => {
   it('字符串数组 + 相对/绝对混合：相对按任务 cwd 解析', () => {
@@ -42,5 +43,40 @@ describe('sortByMtimeDesc', () => {
       { id: 'd', m: 5 }
     ]
     expect(sortByMtimeDesc(items, (x) => x.m).map((x) => x.id)).toEqual(['c', 'a', 'd', 'b'])
+  })
+})
+
+// 2026-12-02：Bash/electron-builder 产出的打包件不经 Write/Edit → 自动发现构建输出
+describe('discoverOutputArtifacts', () => {
+  const entries = {
+    release: [
+      { name: 'SSH Workbench-2.4.1-win.zip', isDir: false },
+      { name: 'ssh-workbench_2.4.1_amd64.deb', isDir: false },
+      { name: 'SSH Workbench-2.4.1.AppImage', isDir: false },
+      { name: 'linux-unpacked', isDir: true },
+      { name: 'build-log.txt', isDir: true }
+    ],
+    dist: [{ name: 'bundle.js', isDir: false }, { name: '设计稿.html', isDir: false }],
+    src: [{ name: 'main.ts', isDir: false }],
+    docs: [{ name: '使用帮助.md', isDir: false }]
+  }
+
+  it('仅收常见输出目录顶层的交付物；源码/子目录/非输出目录忽略', () => {
+    expect(discoverOutputArtifacts('/proj/x', 'posix', entries)).toEqual([
+      { path: '/proj/x/release/SSH Workbench-2.4.1-win.zip' },
+      { path: '/proj/x/release/ssh-workbench_2.4.1_amd64.deb' },
+      { path: '/proj/x/release/SSH Workbench-2.4.1.AppImage' },
+      { path: '/proj/x/dist/设计稿.html' }
+    ])
+  })
+
+  it('platform 口径在 Windows 宿主用反斜杠拼接（本机任务）', () => {
+    const out = discoverOutputArtifacts('D:\\proj\\x', 'platform', { release: [{ name: 'a.zip', isDir: false }] })
+    expect(out).toEqual([{ path: join('D:\\proj\\x', 'release', 'a.zip') }])
+  })
+
+  it('目录缺失/空清单安全返回空', () => {
+    expect(discoverOutputArtifacts('/p', 'posix', {})).toEqual([])
+    expect(discoverOutputArtifacts('/p', 'posix', { release: [] })).toEqual([])
   })
 })

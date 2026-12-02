@@ -21,15 +21,30 @@ describe('第 2 步 W4 上下文占用读取（确认单 4.2）', () => {
     const f = join(dir, 's.jsonl')
     const lines = [
       JSON.stringify({
-        message: { model: 'old', usage: { input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 1 } }
+        message: { id: 'msg-old', model: 'old', usage: { input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 1 } }
       }),
       'not-json{{',
       JSON.stringify({
-        message: { model: 'claude-sonnet', usage: { input_tokens: 6, cache_creation_input_tokens: 100, cache_read_input_tokens: 200 } }
+        message: { id: 'msg-2', model: 'claude-sonnet', usage: { input_tokens: 6, cache_creation_input_tokens: 100, cache_read_input_tokens: 200 } }
       })
     ]
     writeFileSync(f, lines.join('\n') + '\n')
-    expect(readUsageSnapshot(f)).toEqual({ tokens: 306, model: 'claude-sonnet' })
+    expect(readUsageSnapshot(f)).toEqual({ tokens: 306, model: 'claude-sonnet', sampleKey: 'msg-2' })
+  })
+
+  // 2026-12-02：同一请求按 apiBlockIndex 写多条 usage 相同的行——按 message.id 去重
+  it('请求级采样键：同一 message.id 的不同行得到相同 sampleKey', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cwb-key-'))
+    const f = join(dir, 's.jsonl')
+    const line = (uuid: string, apiBlockIndex: number): string =>
+      JSON.stringify({
+        message: { id: 'msg-shared', usage: { input_tokens: 10, output_tokens: 1 } },
+        uuid,
+        apiBlockIndex,
+        requestRef: 'req-1'
+      })
+    writeFileSync(f, [line('uuid-a', 0), line('uuid-b', 1)].join('\n') + '\n')
+    expect(readUsageSnapshot(f)).toEqual({ tokens: 10, model: null, sampleKey: 'msg-shared' })
   })
 
   it('文件缺失 / 无 usage 行 → null（占用条显「—」）', () => {

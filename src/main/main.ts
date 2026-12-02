@@ -1717,8 +1717,6 @@ let quitCleanupDone = false
 
 app.on('before-quit', (event) => {
   isQuitting = true
-  trayHandle?.destroy()
-  trayHandle = null
   crashLog.log({ event: 'before-quit', origin: crashLog.origin() || 'unknown' })
   // v1.0.3 退出目录锁修复：PTY 子进程树（cmd.exe→claude→node、ConPTY OpenConsole.exe）
   // 不随主进程退出而亡，残留句柄锁死 exe 所在目录与项目/worktree 目录（实测 win-unpacked
@@ -1738,5 +1736,10 @@ app.on('before-quit', (event) => {
   } catch {
     // 杀进程失败不阻断退出（残留风险低于无法退出）
   }
+  // v2.4.3：托盘销毁移到同步杀树之后——杀树卡住时窗口已 hide（关窗走托盘），
+  // 若此时托盘也已销毁，则窗口/托盘两个恢复入口同时消失，进程卡死无法找回。
+  // 即便杀树因 taskkill 挂起（现已加 timeout 兜底），这段时间内托盘仍在，用户仍可见。
+  trayHandle?.destroy()
+  trayHandle = null
   setImmediate(() => app.quit())
 })

@@ -162,13 +162,32 @@ export async function listClaudeCandidates(): Promise<string[]> {
  * 负 pid 杀整组；组不存在（裸 spawn 的探测进程未自立组）回退杀直接子进程。
  * 覆盖面差异背书：组杀对自行 setsid 脱组的守护化后代不生效（taskkill /T 枚举可覆盖）
  * ——本应用子进程均为前台 CLI，不涉及；如将来引入守护化子进程需改用枚举式杀树。
+ *
+ * Windows taskkill 同步等待上限（v2.4.3）：cmd.exe/claude.cmd 子进程存在「版本串已输出但
+ * 壳进程不退出」的已知现象（CHANGELOG v1.7.x 实测约 1/4 概率），taskkill /T 枚举这类挂起
+ * 壳进程时可能无限等待。before-quit 是同步二段式，主线程卡在 execFileSync 会导致
+ * setImmediate(() => app.quit()) 永不调度——应用永久停在「正在退出」且窗口已 hide/托盘
+ * 已销毁，用户完全无法恢复。timeout 用 Node 内部原生定时器，不依赖被阻塞的 JS 事件循环。
+ * 超时抛错被下方 catch 吞掉，退出继续（残留子进程风险远低于整个应用无法退出）。
  */
-export function killTreeSync(pid: number): void {
-  if (IS_WIN) {
+export const KILL_TREE_TIMEOUT_MS = 2_000
+
+type KillExec = (file: string, args: string[], opts: { stdio: 'ignore'; timeout: number }) => unknown
+
+/** 可测内部：显式传 platform 与 execSync 缝，供单测在任意宿主覆盖 win/linux 双分支 */
+export function killTreeSyncFor(
+  platform: string,
+  pid: number,
+  execSync: KillExec = execFileSync as KillExec
+): void {
+  if (platform === 'win32') {
     try {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
+      execSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: KILL_TREE_TIMEOUT_MS
+      })
     } catch {
-      // 进程已死/杀失败——尽力而为，不阻断退出
+      // 进程已死/杀失败/超时——尽力而为，不阻断退出
     }
     return
   }
@@ -183,6 +202,11 @@ export function killTreeSync(pid: number): void {
   } catch {
     // 已死——尽力而为
   }
+}
+
+/** 运行时绑定当前平台 */
+export function killTreeSync(pid: number): void {
+  killTreeSyncFor(process.platform, pid)
 }
 
 // ── claude 安装/查询/版本探测命令模板（win 保持原常量；linux 无壳形态）────

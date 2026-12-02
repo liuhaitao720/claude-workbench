@@ -259,9 +259,9 @@ describe('当前工作区块（2026-12-01 所有者指令：运行中置顶/不�
     )
     const a = within(workRow('a1') as HTMLElement).getByTestId('current-work-agent-badge')
     const b = within(workRow('a2') as HTMLElement).getByTestId('current-work-agent-badge')
-    expect(a.textContent).toBe('claude')
-    expect(b.textContent).toBe('codebuddy')
+    expect(a.querySelector('svg path')?.getAttribute('fill')).toBe('#d97757')
     expect(b.getAttribute('data-agent')).toBe('codebuddy')
+    expect(b.querySelector('svg path')?.getAttribute('fill')).toBe('#00BC90')
     expect(b.getAttribute('aria-label')).toContain('codebuddy')
   })
 
@@ -432,7 +432,7 @@ describe('设置入口（v1.2.2：Skills / 设置两个 SVG 图标按钮）', ()
   it('展开态：版本号后只剩设置图标按钮（v2.0.1 skills 移除）；点 ⚙ 开设置弹窗', async () => {
     await renderApp([pg], [runner])
     const header = document.querySelector('.sidebar-header') as HTMLElement
-    expect(header.querySelector('.version-text')?.textContent).toContain('v2.4.0')
+    expect(header.querySelector('.version-text')?.textContent).toContain('v2.4.1')
     // 图标组紧跟版本号（DOM 顺序即视觉顺序）；data-icon=svg 图形锚点
     const group = header.querySelector('.sidebar-icon-group') as HTMLElement
     expect(group).not.toBeNull()

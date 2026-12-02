@@ -8,7 +8,7 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-type SkillsTab = 'installed' | 'market' | 'import'
+type SkillsTab = 'installed' | 'market'
 
 /**
  * v1.7.0 Skills 管理分类（自侧栏独立弹窗移植进设置中心，用户指令）：
@@ -35,8 +35,12 @@ export function SkillsSection({ cid }: { cid?: string }) {
   const [tab, setTab] = useState<SkillsTab>('installed')
 
   const [skills, setSkills] = useState<SkillInfo[] | null>(null)
+  const [cbSkills, setCbSkills] = useState<SkillInfo[]>([])
   const [listError, setListError] = useState('')
   const [scope, setScope] = useState<'user' | 'project'>('user')
+  const [importTarget, setImportTarget] = useState<'claude' | 'codebuddy' | 'both'>('claude')
+  const [matrixBusy, setMatrixBusy] = useState<string | null>(null)
+  const [matrixMsg, setMatrixMsg] = useState('')
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState('')
   const [cliCommand, setCliCommand] = useState('')
@@ -57,10 +61,42 @@ export function SkillsSection({ cid }: { cid?: string }) {
 
   const refresh = async () => {
     try {
-      setSkills(await window.cwb.listSkills(cid))
+      setSkills(await window.cwb.listSkills(cid, 'claude'))
+      setCbSkills(await window.cwb.listSkills(cid, 'codebuddy'))
       setListError('')
     } catch (err) {
       setListError(errMsg(err))
+    }
+  }
+
+  // v2.4.2：技能 × Agent 矩阵（本机读两侧清单；远程 codebuddy 侧无清单则为空）
+  const matrixNames = [...new Set([...(skills ?? []), ...cbSkills].map((x) => x.name))].sort()
+  const skillOf = (name: string, agent: 'claude' | 'codebuddy'): SkillInfo | undefined =>
+    (agent === 'claude' ? (skills ?? []) : cbSkills).find((x) => x.name === name)
+  const mismatch = matrixNames.filter(
+    (name) => (skillOf(name, 'claude') === undefined) !== (skillOf(name, 'codebuddy') === undefined)
+  )
+  const installToAgent = async (name: string, agent: 'claude' | 'codebuddy'): Promise<void> => {
+    const source = skillOf(name, 'claude') ?? skillOf(name, 'codebuddy')
+    if (source === undefined || matrixBusy !== null) return
+    setMatrixBusy(`${name}→${agent}`)
+    setMatrixMsg(t('skills.matrixInstalling', { name, agent }))
+    try {
+      // 远程作用域的源目录是 VM 路径——显式告知 main 走 VM 内复制，不从本机 fs 上传
+      await window.cwb.importSkillFolder(source.dir, { scope: 'user' }, cid, agent, cid !== undefined)
+      await refresh()
+      setMatrixMsg(t('skills.matrixInstalled', { name, agent }))
+      setToast(true)
+    } catch (err) {
+      setMatrixMsg(errMsg(err))
+    } finally {
+      setMatrixBusy(null)
+    }
+  }
+  const syncAll = async (): Promise<void> => {
+    for (const name of mismatch) {
+      const target: 'claude' | 'codebuddy' = skillOf(name, 'claude') === undefined ? 'claude' : 'codebuddy'
+      await installToAgent(name, target)
     }
   }
 
@@ -136,7 +172,11 @@ export function SkillsSection({ cid }: { cid?: string }) {
     setImporting(true)
     setImportError('')
     try {
-      await window.cwb.importSkillFolder(dir, target, cid)
+      const agents: Array<'claude' | 'codebuddy'> =
+        importTarget === 'both' ? ['claude', 'codebuddy'] : [importTarget]
+      for (const agent of agents) {
+        await window.cwb.importSkillFolder(dir, target, cid, agent)
+      }
       await refresh()
       setToast(true)
     } catch (err) {
@@ -252,21 +292,32 @@ export function SkillsSection({ cid }: { cid?: string }) {
 
   const tabs: ReadonlyArray<{ id: SkillsTab; label: string; count?: number }> = [
     { id: 'installed', label: t('skills.tabInstalled'), count: installedCount },
-    { id: 'market', label: t('skills.tabMarket') },
-    { id: 'import', label: t('skills.tabImport') }
+    { id: 'market', label: t('skills.tabMarket') }
   ]
 
   return (
     <div className="dialog-section skills-section" data-testid="skills-section">
         <div className="seg-tabs" role="tablist" aria-label={t('skills.tabsAria')}>
-          {tabs.map((item) => (
+          {tabs.map((item, index) => (
             <button
               key={item.id}
+              id={`skill-tab-${item.id}`}
               type="button"
               role="tab"
               aria-selected={tab === item.id}
+              aria-controls={`skill-panel-${item.id}`}
+              tabIndex={tab === item.id ? 0 : -1}
               className={tab === item.id ? 'seg-tab active' : 'seg-tab'}
               onClick={() => setTab(item.id)}
+              onKeyDown={(e) => {
+                if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return
+                e.preventDefault()
+                const next = e.key === 'ArrowRight' ? (index + 1) % tabs.length
+                  : e.key === 'ArrowLeft' ? (index - 1 + tabs.length) % tabs.length
+                  : e.key === 'Home' ? 0 : tabs.length - 1
+                setTab(tabs[next]!.id)
+                document.getElementById(`skill-tab-${tabs[next]!.id}`)?.focus()
+              }}
             >
               {item.label}
               {item.count !== undefined && item.count > 0 && (
@@ -278,7 +329,51 @@ export function SkillsSection({ cid }: { cid?: string }) {
 
         <div className="skills-body">
           {tab === 'installed' && (
-            <div className="skills-pane">
+            <div className="skills-pane" role="tabpanel" id="skill-panel-installed" aria-labelledby="skill-tab-installed">
+              <div className="skills-matrix">
+                <div className="card-head">
+                  <h3>{t('skills.matrixTitle')}</h3>
+                  <span className={mismatch.length === 0 ? 'pill' : 'pill warn'} data-testid="skill-mismatch">
+                    {mismatch.length === 0 ? t('skills.matrixAligned') : t('skills.matrixMismatch', { count: mismatch.length })}
+                  </span>
+                  <span className="spacer" />
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={mismatch.length === 0 || matrixBusy !== null}
+                    onClick={() => void syncAll()}
+                  >
+                    {matrixBusy !== null ? t('skills.matrixSyncing') : t('skills.matrixSyncAll')}
+                  </button>
+                </div>
+                {matrixMsg !== '' && (
+                  <p className="skills-matrix-msg" role="status" aria-live="polite">
+                    {matrixMsg}
+                  </p>
+                )}
+                {matrixNames.map((name) => {
+                  const inClaude = skillOf(name, 'claude') !== undefined
+                  const inCodebuddy = skillOf(name, 'codebuddy') !== undefined
+                  return (
+                    <div className="provider-row" key={name} data-matrix-skill={name}>
+                      <span className="skill-name">{name}</span>
+                      <span className={inClaude ? 'badge yes' : 'badge'}>claude {inClaude ? '✓' : '—'}</span>
+                      <span className={inCodebuddy ? 'badge yes' : 'badge'}>codebuddy {inCodebuddy ? '✓' : '—'}</span>
+                      <span className="spacer" />
+                      {!inCodebuddy && (
+                        <button type="button" className="btn small" disabled={matrixBusy !== null} onClick={() => void installToAgent(name, 'codebuddy')}>
+                          {t('skills.matrixInstallCb')}
+                        </button>
+                      )}
+                      {!inClaude && (
+                        <button type="button" className="btn small" disabled={matrixBusy !== null} onClick={() => void installToAgent(name, 'claude')}>
+                          {t('skills.matrixInstallClaude')}
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
               {skills === null && listError === '' && <p className="muted">{t('common.loading')}</p>}
               {listError !== '' && <p className="inline-error">{listError}</p>}
               {skills !== null && skills.length === 0 && (
@@ -288,63 +383,22 @@ export function SkillsSection({ cid }: { cid?: string }) {
                     <button type="button" className="btn primary" onClick={() => setTab('market')}>
                       {t('skills.tabMarket')}
                     </button>
-                    <button type="button" className="btn" onClick={() => setTab('import')}>
-                      {t('skills.tabImport')}
-                    </button>
                   </div>
                 </div>
               )}
               {skills !== null && skills.length > 0 && (
                 <p className="hint-small skills-installed-hint">{t('skills.installedHint')}</p>
               )}
-              {effectiveSkills.length > 0 && (
+              {skills !== null && skills.length > 0 && (
                 <>
-                  <p className="skill-group-title">
-                    {t('skills.groupEffective')}
-                    <span className="skill-group-sub">{t('skills.groupEffectiveSub')}</span>
+                  {/* v2.4.2：生效方式直接标在每条 skill 行内——取消按方式分组的三个列表 */}
+                  <p className="hint-small skills-activation-legend">
+                    {t('skills.groupEffective')}{t('skills.groupEffectiveSub')} ·{' '}
+                    {t('skills.groupManual')}{t('skills.groupManualSub')} ·{' '}
+                    {t('skills.groupInactive')}{t('skills.groupInactiveSub')}
                   </p>
                   <ul className="skill-list">
-                    {effectiveSkills.map((s) => (
-                      <SkillRow
-                        key={s.dir}
-                        skill={s}
-                        sourceTag={sourceTag(s)}
-                        toggling={togglingPluginId === s.pluginId}
-                        onRemove={removeSkill}
-                        onTogglePlugin={togglePlugin}
-                      />
-                    ))}
-                  </ul>
-                </>
-              )}
-              {manualSkills.length > 0 && (
-                <>
-                  <p className="skill-group-title">
-                    {t('skills.groupManual')}
-                    <span className="skill-group-sub">{t('skills.groupManualSub')}</span>
-                  </p>
-                  <ul className="skill-list">
-                    {manualSkills.map((s) => (
-                      <SkillRow
-                        key={s.dir}
-                        skill={s}
-                        sourceTag={sourceTag(s)}
-                        toggling={togglingPluginId === s.pluginId}
-                        onRemove={removeSkill}
-                        onTogglePlugin={togglePlugin}
-                      />
-                    ))}
-                  </ul>
-                </>
-              )}
-              {inactiveSkills.length > 0 && (
-                <>
-                  <p className="skill-group-title">
-                    {t('skills.groupInactive')}
-                    <span className="skill-group-sub">{t('skills.groupInactiveSub')}</span>
-                  </p>
-                  <ul className="skill-list">
-                    {inactiveSkills.map((s) => (
+                    {[...effectiveSkills, ...manualSkills, ...inactiveSkills].map((s) => (
                       <SkillRow
                         key={s.dir}
                         skill={s}
@@ -361,7 +415,7 @@ export function SkillsSection({ cid }: { cid?: string }) {
           )}
 
           {tab === 'market' && (
-            <div className="skills-pane">
+            <div className="skills-pane" role="tabpanel" id="skill-panel-market" aria-labelledby="skill-tab-market">
               <div className="market-search-row">
                 <input
                   className="market-search-input"
@@ -384,6 +438,13 @@ export function SkillsSection({ cid }: { cid?: string }) {
                     </option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void searchMarket(marketQuery, marketFilter)}
+                >
+                  {t('skills.tabMarket')}
+                </button>
                 <button
                   type="button"
                   className="btn"
@@ -446,9 +507,17 @@ export function SkillsSection({ cid }: { cid?: string }) {
             </div>
           )}
 
-          {tab === 'import' && (
-            <div className="skills-pane">
+          {tab === 'market' && (
+            <div className="skills-pane skills-import-pane">
               <p className="hint-small">{t('skills.importHint')}</p>
+              <div className="form-row">
+                <span className="form-label">{t('skills.importTarget')}</span>
+                <select value={importTarget} aria-label={t('skills.importTarget')} onChange={(e) => setImportTarget(e.target.value as typeof importTarget)}>
+                  <option value="claude">claude</option>
+                  <option value="codebuddy">codebuddy</option>
+                  <option value="both">{t('skills.importTargetBoth')}</option>
+                </select>
+              </div>
               <div className="import-scope" role="radiogroup" aria-label={t('skills.importScopeAria')}>
                 <label>
                   <input
@@ -557,8 +626,11 @@ function SkillRow({
     .join(' · ')
   const isPlugin = skill.source === 'plugin'
 
-  /** 生效方式徽标（默认生效不挂标签——列表默认项，标签只标「需要注意的」） */
-  const activationBadge = ((): { cls: string; text: string; title: string } | null => {
+  /** 生效方式徽标：直接显示在每条 skill 记录里（v2.4.2 取消分组列表） */
+  const activationBadge = ((): { cls: string; text: string; title: string } => {
+    if (isPlugin && skill.pluginEnabled === false) {
+      return { cls: 'skill-badge-off', text: t('skills.pluginDisabledShort'), title: t('skills.groupInactiveSub') }
+    }
     switch (skill.activation) {
       case 'manual':
         return { cls: 'skill-badge-activation', text: t('skills.badgeManual'), title: t('skills.groupManualSub') }
@@ -567,7 +639,7 @@ function SkillRow({
       case 'modelOnly':
         return { cls: 'skill-badge-activation', text: t('skills.badgeModelOnly'), title: t('skills.groupEffectiveSub') }
       default:
-        return null
+        return { cls: 'skill-badge-activation', text: t('skills.badgeAuto'), title: t('skills.groupEffectiveSub') }
     }
   })()
 
@@ -584,16 +656,9 @@ function SkillRow({
           {skill.name}
         </span>
         {meta !== '' && <span className="skill-meta">{meta}</span>}
-        {activationBadge !== null && (
-          <span className={activationBadge.cls} title={activationBadge.title}>
-            {activationBadge.text}
-          </span>
-        )}
-        {isPlugin && skill.pluginEnabled === false && (
-          <span className="skill-badge-off" title={t('skills.pluginDisabled')}>
-            {t('skills.pluginDisabledShort')}
-          </span>
-        )}
+        <span className={activationBadge.cls} title={activationBadge.title}>
+          {activationBadge.text}
+        </span>
         {isPlugin ? (
           <button
             type="button"
