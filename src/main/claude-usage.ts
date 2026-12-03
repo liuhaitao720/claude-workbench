@@ -157,7 +157,8 @@ export function readWrittenFilesWithTime(file: string): WrittenFile[] {
   const add = (p: unknown, ts: unknown): void => {
     if (typeof p !== 'string' || p === '' || seen.has(p)) return
     seen.add(p)
-    const parsed = typeof ts === 'string' ? Date.parse(ts) : NaN
+    // Claude 用 ISO 字符串；CodeBuddy 用毫秒整数（2026-12-03 实测）
+    const parsed = typeof ts === 'number' ? ts : typeof ts === 'string' ? Date.parse(ts) : NaN
     out.push({ path: p, at: Number.isFinite(parsed) ? parsed : 0 })
   }
   for (let i = lines.length - 1; i >= 0 && out.length < 30; i--) {

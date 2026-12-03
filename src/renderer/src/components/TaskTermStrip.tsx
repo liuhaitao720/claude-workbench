@@ -159,6 +159,9 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const xferPopRef = useRef<HTMLDivElement>(null)
   const filesPopRef = useRef<HTMLDivElement>(null)
   const taskCid = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
+  // 2026-12-03：任务活动态（onTaskActivity → store.activityMap）。打包常由代理在任务里
+  // 完成，busy→idle 迁移即产物落盘时机——浮窗开着时据此自动重拉交付物。
+  const activity = useAppStore((s) => s.activityMap[task.id])
   const usage = remote ? remoteUsage : localUsage
 
   // 4.2：本机任务前台 2s 轮询；P2 远程任务经 VM jsonl 尾读同样 2s 轮询
@@ -393,6 +396,25 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
+  }, [filesOpen, task.id])
+
+  // 2026-12-03 所有者指令：任务 busy→idle（Stop/收工）时重拉交付物——打包在代理
+  // 任务里完成、浮窗一直开着且焦点未离开时，也能自动看到新产物。只在迁移沿触发，
+  // 避免 idle 期间的重复推送造成反复拉取。
+  const prevActivityRef = useRef(activity)
+  useEffect(() => {
+    const prev = prevActivityRef.current
+    prevActivityRef.current = activity
+    if (filesOpen && activity === 'idle' && prev !== 'idle') void reloadFiles()
+  }, [filesOpen, activity, task.id])
+
+  // 2026-12-03 兜底：idle 只在任务 Stop 时到达，打包常在其中途（或外部进程）完成，
+  // 浮窗开着时看不到新产物。打开期间低频轮询（5s）——DeliverablesGet 自身做了
+  // 扫描上限与失败降级，轮询只更新浮窗数据、不触碰其他 UI 状态。
+  useEffect(() => {
+    if (!filesOpen) return
+    const h = setInterval(() => void reloadFiles(), 5_000)
+    return () => clearInterval(h)
   }, [filesOpen, task.id])
 
   // 2026-12-03 所有者裁决：清空状态只记时间点；文件在清空之后有修改（会话写入日志

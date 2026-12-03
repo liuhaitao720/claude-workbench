@@ -656,6 +656,71 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
 
 // 2026-12-02：浮窗无记录时给出刷新与撤销清空入口
 describe('交付物浮窗：刷新与撤销清空', () => {
+  it('任务 busy→idle 时自动重拉交付物（浮窗常开、焦点未离开也能看到新产物）', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+    })
+    vi.mocked(api.deliverablesGet)
+      .mockResolvedValueOnce({ files: [], sessionWrites: [], remote: false })
+      .mockResolvedValueOnce({
+        files: [{ path: 'D:\\proj-1\\release\\new.zip', mtimeMs: Date.now() }],
+        sessionWrites: [],
+        remote: false
+      })
+    render(<App />)
+    act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(api.deliverablesGet).toHaveBeenCalledTimes(1))
+
+    // 代理在任务里完成打包：busy 结束后 Stop 广播 idle
+    act(() => {
+      for (const cb of api.activityCallbacks) cb({ taskId: 't1', activity: 'busy' })
+    })
+    act(() => {
+      for (const cb of api.activityCallbacks) cb({ taskId: 't1', activity: 'idle' })
+    })
+    await waitFor(() => expect(api.deliverablesGet).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('deliverable-row').textContent).toContain('new.zip')
+  })
+
+  it('浮窗打开期间低频轮询自动重拉（打包中途、无 idle 事件也能看到新文件）', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const api = installCwbMock({
+        projects: [pLocal],
+        tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+      })
+      vi.mocked(api.deliverablesGet)
+        .mockResolvedValueOnce({ files: [], sessionWrites: [], remote: false })
+        .mockResolvedValueOnce({
+          files: [{ path: 'D:\\proj-1\\release\\mid-build.zip', mtimeMs: Date.now() }],
+          sessionWrites: [],
+          remote: false
+        })
+      render(<App />)
+      act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+      fireEvent.click(await screen.findByTestId('files-btn'))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(api.deliverablesGet).toHaveBeenCalledTimes(1)
+      expect(screen.queryByTestId('deliverable-row')).toBeNull()
+
+      // 打包在任务 busy 期间完成，没有 idle 事件——5s 轮询应把新文件带出来
+      act(() => {
+        vi.advanceTimersByTime(5_000)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(api.deliverablesGet).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId('deliverable-row').textContent).toContain('mid-build.zip')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('刷新按钮重新拉取交付物（不必关开浮窗）', async () => {
     const api = installCwbMock({
       projects: [pLocal],

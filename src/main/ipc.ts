@@ -2750,17 +2750,68 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       return []
     }
   }
+  /**
+   * 2026-12-03：远程会话写入时间（路径 + jsonl 时间戳）——浮窗「清空只记时间点」
+   * 判定同名文件是否在清空之后重新写出。CodeBuddy 远程日志时间戳是毫秒整数，
+   * Claude 是 ISO 字符串；在 VM 侧解析成「路径<TAB>毫秒」回传，避免跨进程 JSON 解析。
+   */
+  async function readRemoteWrittenTimes(
+    cid: string,
+    cwd: string,
+    sid: string,
+    agentId?: string
+  ): Promise<Array<{ path: string; at: number }>> {
+    try {
+      const enc =
+        agentId === 'codebuddy' ? codebuddyProjectDirName(cwd) : cwd.replace(/[^a-zA-Z0-9]/g, '-')
+      const root = agentId === 'codebuddy' ? '.codebuddy' : '.claude'
+      const f = `$HOME/${root}/projects/${enc}/${sid}.jsonl`
+      // 用 node 在 VM 上解析（VM 有 node——cwb-server 即 node 进程），输出 路径<TAB>毫秒
+      const cmd = `f=${posixQuote(f)}; [ -f "$f" ] || exit 0; node -e '
+const fs=require("fs"); const p=process.argv[1];
+const lines=fs.readFileSync(p,"utf8").split("\\n");
+const seen=new Set();
+for(let i=lines.length-1;i>=0 && seen.size<30;i--){
+  const l=lines[i]||""; if(!l.includes("file_path")) continue;
+  try{ const o=JSON.parse(l);
+    const ts=typeof o.timestamp==="number"?o.timestamp:(typeof o.timestamp==="string"?Date.parse(o.timestamp):NaN);
+    const args=typeof o.arguments==="string"?JSON.parse(o.arguments):null;
+    const cs=(o.message&&o.message.content)||[];
+    for(const c of cs){ if(c&&c.type==="tool_use"&&["Write","Edit","MultiEdit","NotebookEdit"].includes(c.name)&&c.input&&typeof c.input.file_path==="string"&&!seen.has(c.input.file_path)){seen.add(c.input.file_path);console.log(c.input.file_path+"\\t"+(Number.isFinite(ts)?ts:0));} }
+    if(o.type==="function_call"&&["Write","Edit","MultiEdit","NotebookEdit"].includes(o.name)&&args&&typeof args.file_path==="string"&&!seen.has(args.file_path)){seen.add(args.file_path);console.log(args.file_path+"\\t"+(Number.isFinite(ts)?ts:0));}
+  }catch(e){}
+}' "$f"`
+      const r = await ctx.connection.exec(cid, cmd)
+      const out: Array<{ path: string; at: number }> = []
+      for (const line of r.stdout.split('\n')) {
+        const tab = line.indexOf('\t')
+        if (tab <= 0) continue
+        const p = line.slice(0, tab).trim()
+        const at = Number(line.slice(tab + 1).trim())
+        if (p !== '' && Number.isFinite(at)) out.push({ path: p, at })
+      }
+      return out
+    } catch {
+      return []
+    }
+  }
+
   /** 远程 mtime（一次 exec 批量 stat；失败=空表，排序降级为原序） */
   async function remoteMtimeMap(cid: string, paths: string[]): Promise<Map<string, number>> {
     const out = new Map<string, number>()
     if (paths.length === 0) return out
     try {
       const r = await ctx.connection.exec(cid, `stat -c '%Y\\t%n' ${paths.map(posixQuote).join(' ')}`)
+      // 2026-12-03 修复：ssh exec 不经 shell 解释，stat 的 '\t' 是字面两字符而非真 TAB
+      // （此前按真 TAB 切分 → 全部跳过 → 远程文件 mtimeMs=0 → 清空后被误判为旧文件）。
+      // 兼容两种形态：真 TAB 与字面 \t。
       for (const line of r.stdout.split('\n')) {
-        const tab = line.indexOf('\t')
-        if (tab <= 0) continue
-        const sec = Number(line.slice(0, tab))
-        const p = line.slice(tab + 1)
+        const realTab = line.indexOf('\t')
+        const literalTab = line.indexOf('\\t')
+        const sep = realTab >= 0 ? realTab : literalTab
+        if (sep <= 0) continue
+        const sec = Number(line.slice(0, sep))
+        const p = line.slice(sep + (realTab >= 0 ? 1 : 2))
         if (p !== '' && Number.isFinite(sec)) out.set(p, sec * 1000)
       }
     } catch {
@@ -2898,9 +2949,11 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       // 2026-12-03：会话写入日志带时间戳——浮窗「清空只记时间点」时用它判断
       // 同名文件是否在清空之后被重新写出（文件系统 mtime 可能被复制保留成旧值）。
       const writtenWithTime =
-        task.sessionId === '' || cid !== undefined
+        task.sessionId === ''
           ? []
-          : readWrittenFilesWithTime(getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId))
+          : cid === undefined
+            ? readWrittenFilesWithTime(getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId))
+            : await readRemoteWrittenTimes(cid, task.cwd, task.sessionId, task.agentId)
       const sessionWritesRaw =
         task.sessionId === ''
           ? []
@@ -2913,7 +2966,8 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       const modifiedAt: Record<string, number> = {}
       for (const w of writtenWithTime) {
         if (w.at <= 0) continue
-        const p = isAbsolute(w.path) ? w.path : join(task.cwd, w.path)
+        const p =
+          cid === undefined && !isAbsolute(w.path) ? join(task.cwd, w.path) : w.path
         modifiedAt[p] = Math.max(modifiedAt[p] ?? 0, w.at)
       }
 

@@ -332,6 +332,91 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
     expect(r2.files.map((f) => f.path).sort()).toEqual([...paths].sort())
   })
 
+  it('DeliverablesGet(远程)：CodeBuddy 毫秒时间戳进 modifiedAt，文件 mtime 供清空后判定', async () => {
+    // 远程任务：cwd 在 VM 上；exec 返回远端的写入时间戳与 stat mtime
+    const projDir = '/home/vm/proj'
+    const sid = 'remote-sid-1'
+    const futureMs = Date.now() + 120_000
+    const filePath = `${projDir}/release/app.zip`
+    const conn = {
+      onStateChange: () => () => {},
+      onLog: () => () => {},
+      getState: () => 'connected',
+      connect: async () => {},
+      forwardIn: async () => () => {},
+      forwardOut: async () => ({ close: () => {} }),
+      shell: async () => ({
+        write: () => {},
+        resize: () => {},
+        close: () => {},
+        onData: () => () => {},
+        onClose: () => () => {}
+      }),
+      sftp: async () => ({
+        writeFile: async () => {},
+        statFile: async () => ({ exists: false }),
+        readRange: async () => Buffer.alloc(0),
+        mkdir: async () => {}
+      }),
+      exec: async (_cid: string, cmd: string) => {
+        // HOME 准备（buildRemoteSettings）
+        if (cmd.includes('mkdir -p') && cmd.includes('printf %s "$HOME"')) {
+          return { code: 0, stdout: '/home/vm', stderr: '' }
+        }
+        // 项目目录探测（addProject）：返回 x 表示目录存在
+        if (cmd.includes('test -d') && cmd.includes('printf x')) {
+          return { code: 0, stdout: 'x', stderr: '' }
+        }
+        // 远端写入时间提取（node -e）：返回 路径<TAB>毫秒
+        if (cmd.includes('file_path') && cmd.includes('seen.size')) {
+          return { code: 0, stdout: `${filePath}\t${futureMs}\n`, stderr: '' }
+        }
+        // 扫描 find：NUL 分隔，秒.小数\t路径（远大于当前时间）
+        if (cmd.includes('find ') && cmd.includes('-printf')) {
+          return { code: 0, stdout: `${(futureMs / 1000).toFixed(1)}\t${filePath}\0`, stderr: '' }
+        }
+        // stat 批量 mtime：ssh2 exec 不经 shell，stat -c 输出字面 \t（非真 TAB）
+        if (cmd.includes('stat -c')) {
+          return { code: 0, stdout: `${Math.floor(futureMs / 1000)}\\t${filePath}\n`, stderr: '' }
+        }
+        // 会话写入路径（readRemoteWrittenFiles）
+        if (cmd.includes('grep -E')) {
+          return { code: 0, stdout: `${filePath}\n`, stderr: '' }
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      }
+    } as unknown as ConnectionManager
+
+    // 用注入 connection 的 ctx 重建（仅本用例）
+    h.handleCalls.length = 0
+    h.onCalls.length = 0
+    const ctx2 = registerIpcHandlers(createAppContext({ connection: conn }))
+    h.ctx = ctx2
+    const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, projDir, 'conn-1')
+    // 直接落任务记录（跳过 TasksCreate 的远程 spawn 链——本用例只验 DeliverablesGet 读取口径）
+    const task: TaskRecord = {
+      id: sid,
+      projectId: proj.id,
+      name: '远程打包',
+      sessionId: sid,
+      cwd: projDir,
+      status: 'running',
+      createdAt: new Date(Date.now() - 600_000).toISOString(),
+      lastActiveAt: new Date().toISOString()
+    }
+    ctx2.tasks.upsert(task)
+    // 用 ProjectsAdd 的 connectionId 让任务走远程分支；sessionId 设为固定值以便 exec 桩识别
+    const r = await invoke<{
+      files: Array<{ path: string; mtimeMs?: number }>
+      sessionWrites: string[]
+      modifiedAt?: Record<string, number>
+      remote?: boolean
+    }>(IpcChannels.DeliverablesGet, task.id)
+    expect(r.remote).toBe(true)
+    expect(r.modifiedAt?.[filePath]).toBe(futureMs)
+    expect(r.files.some((f) => f.path === filePath && (f.mtimeMs ?? 0) > Date.now())).toBe(true)
+  })
+
   it('createTask(shared)：新会话参数、cwd=项目根、running 落档并广播 TaskUpdate', async () => {
     const projDir = join(h.tempDir, 'work', 'beta')
     mkdirSync(projDir, { recursive: true })
