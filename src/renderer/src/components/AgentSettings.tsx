@@ -57,6 +57,8 @@ export function AgentSettings({
   onDetectModels?: () => void
 }): React.JSX.Element {
   const t = useI18n()
+  const openCodebuddyAccountShell = useAppStore((s) => s.openCodebuddyAccountShell)
+  const cancelCodebuddyAccountShell = useAppStore((s) => s.cancelCodebuddyAccountShell)
   const [tab, setTab] = useState<AgentTab>('overview')
   const [accountMsg, setAccountMsg] = useState('')
   const [windowsClosed, setWindowsClosed] = useState(false)
@@ -66,6 +68,9 @@ export function AgentSettings({
   const [accountCmdId, setAccountCmdId] = useState<string | null>(null)
   const [accountError, setAccountError] = useState('')
   const accountCmdRef = useRef<string | null>(null)
+  const [remoteAccountMsg, setRemoteAccountMsg] = useState('')
+  const [remoteAccountError, setRemoteAccountError] = useState('')
+  const remoteAccountSidRef = useRef<string | null>(null)
   const [installCmdId, setInstallCmdId] = useState<string | null>(null)
   const [installError, setInstallError] = useState('')
   const installCmdRef = useRef<string | null>(null)
@@ -75,6 +80,8 @@ export function AgentSettings({
       if (accountId !== null) void window.cwb.killCliCommand(accountId)
       const id = installCmdRef.current
       if (id !== null) void window.cwb.killCliCommand(id)
+      const remoteSid = remoteAccountSidRef.current
+      if (remoteSid !== null) cancelCodebuddyAccountShell(remoteSid)
     },
     []
   )
@@ -121,6 +128,31 @@ export function AgentSettings({
       setAccountMsg(command === '/login' ? t('settings.agentAccountStarted') : t('settings.agentLogoutStarted'))
     } catch (err) {
       setAccountError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  /**
+   * 2026-12-03：远程账号切换——/login 是需方向键选择的 TUI，远程 exec 无 stdin，
+   * 必须打开交互式 SSH 终端并注入命令；本机那条只读 CliOutputView 路径不适用。
+   */
+  const startRemoteAccountCommand = async (command: '/login' | '/logout'): Promise<void> => {
+    if (!gateReady || connectionId === undefined || connectionId === '') return
+    if (command === '/logout' && !window.confirm(t('settings.agentLogoutConfirm'))) return
+    setRemoteAccountError('')
+    try {
+      const r = await openCodebuddyAccountShell(connectionId, command)
+      if (!r.ok) {
+        setRemoteAccountError(r.error ?? t('settings.agentRemoteAccountFailed'))
+        return
+      }
+      remoteAccountSidRef.current = r.sid ?? null
+      setRemoteAccountMsg(
+        command === '/login'
+          ? t('settings.agentRemoteSwitchStarted')
+          : t('settings.agentRemoteLogoutStarted')
+      )
+    } catch (err) {
+      setRemoteAccountError(err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -389,22 +421,63 @@ export function AgentSettings({
               </div>
             </>
           ) : (
-            <div className="agent-info" role="status">
-              <p className="form-subtitle">{t('settings.agentRemoteInstall')}</p>
-              <p className="hint-small">{t('settings.agentRemoteInstallHint')}</p>
-              {connectionId !== undefined && connectionId !== '' && (
+            <>
+              <div className="agent-info" role="status">
+                <p className="form-subtitle">{t('settings.agentAccountTitle')}</p>
+                <p className="hint-small">{t('settings.agentRemoteAccountHint')}</p>
+                <label className="dialog-check">
+                  <input
+                    type="checkbox"
+                    checked={windowsClosed}
+                    onChange={(e) => setWindowsClosed(e.target.checked)}
+                  />
+                  {t('settings.agentWindowsClosed')}
+                </label>
+                <p className="hint-small">
+                  {gateReady ? t('settings.agentRemoteAccountReady') : t('settings.agentAccountBlocked')}
+                </p>
+                {codebuddyTaskOpen && (
+                  <p className="hint-small" role="status">{t('settings.agentAccountTaskOpenWarn')}</p>
+                )}
                 <div className="dialog-actions">
-                  <button type="button" className="btn primary small" onClick={() => void installRemote()}>
-                    {t('settings.agentInstallRemote')}
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={!gateReady || connectionId === undefined || connectionId === ''}
+                    onClick={() => void startRemoteAccountCommand('/login')}
+                  >
+                    {t('settings.agentSwitchAccount')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn small danger"
+                    disabled={!gateReady || connectionId === undefined || connectionId === ''}
+                    onClick={() => void startRemoteAccountCommand('/logout')}
+                  >
+                    {t('settings.agentLogout')}
                   </button>
                 </div>
-              )}
-              <CliOutputView
-                commandId={installCmdId}
-                exitHint={t('settings.agentInstallExitHint')}
-              />
-              {installError !== '' && <p className="hint-small" role="status">{installError}</p>}
-            </div>
+                {remoteAccountMsg !== '' && <p className="hint-small" role="status">{remoteAccountMsg}</p>}
+                {remoteAccountError !== '' && <p className="hint-small" role="status">{remoteAccountError}</p>}
+              </div>
+
+              <div className="agent-info" role="status">
+                <p className="form-subtitle">{t('settings.agentRemoteInstall')}</p>
+                <p className="hint-small">{t('settings.agentRemoteInstallHint')}</p>
+                {connectionId !== undefined && connectionId !== '' && (
+                  <div className="dialog-actions">
+                    <button type="button" className="btn primary small" onClick={() => void installRemote()}>
+                      {t('settings.agentInstallRemote')}
+                    </button>
+                  </div>
+                )}
+                <CliOutputView
+                  commandId={installCmdId}
+                  exitHint={t('settings.agentInstallExitHint')}
+                />
+                {installError !== '' && <p className="hint-small" role="status">{installError}</p>}
+              </div>
+            </>
           )}
 
           <div className="agent-info" role="status">

@@ -8,6 +8,7 @@ import {
   readObservedModels,
   readUsageSnapshot,
   readWrittenFiles,
+  readWrittenFilesWithTime,
   sessionFileFor
 } from './claude-usage'
 
@@ -119,6 +120,26 @@ describe('会话写入追踪（readWrittenFiles）', () => {
       toolLine('MultiEdit', '/p/b.ts')
     ])
     expect(readWrittenFiles(f)).toEqual(['/p/b.ts', '/p/n.ipynb', '/p/a.html'])
+  })
+
+  it('会话写入带时间戳（供浮窗清空后判定「清空之后重新写出」）', () => {
+    const f = mk([
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: '2026-12-03T05:00:00.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: '/p/a.zip' } }] }
+      }),
+      JSON.stringify({
+        type: 'function_call',
+        name: 'Edit',
+        timestamp: '2026-12-03T06:00:00.000Z',
+        arguments: JSON.stringify({ file_path: '/p/b.md' })
+      })
+    ])
+    expect(readWrittenFilesWithTime(f)).toEqual([
+      { path: '/p/b.md', at: Date.parse('2026-12-03T06:00:00.000Z') },
+      { path: '/p/a.zip', at: Date.parse('2026-12-03T05:00:00.000Z') }
+    ])
   })
 
   it('坏行/半行跳过；文件缺失 → 空', () => {

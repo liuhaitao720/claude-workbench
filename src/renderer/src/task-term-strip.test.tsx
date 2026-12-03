@@ -394,9 +394,8 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     expect(screen.queryByTestId('session-write-row')).toBeNull()
   })
 
-  // v2.4.4 回归：升级后才被自动发现的旧打包件（mtime 早于清空点、但清空时不在列表里）
-  // 不得被时间点过滤永久隐藏——这正是用户「文件区只剩一条 CHANGELOG.md」的根因。
-  it('清空后首次出现的新文件（mtime 早于清理点）仍可见', async () => {
+  // 2026-12-03 裁决：清空只记时间点——修改时间早于清空点的文件即使首次出现也不显示。
+  it('清空后首次出现但修改时间早于清理点的文件不显示', async () => {
     const api = installCwbMock({
       projects: [pLocal],
       tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
@@ -414,7 +413,7 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     fireEvent.click(screen.getByTestId('clear-records'))
     expect(screen.queryByTestId('deliverable-row')).toBeNull()
 
-    // 重开：新出现一个 mtime 早于清空点、但清空时不可见的文件（升级后自动发现的旧打包件）
+    // 重开：首次出现但修改时间早于清空点的文件不显示
     vi.mocked(api.deliverablesGet).mockResolvedValueOnce({
       files: [{ path: 'D:\\proj-1\\release\\newly-discovered.zip', mtimeMs: 900_000 }],
       sessionWrites: [],
@@ -422,8 +421,10 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     })
     fireEvent.click(screen.getByTestId('files-btn'))
     fireEvent.click(screen.getByTestId('files-btn'))
-    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
-    expect(screen.getByTestId('deliverable-row').textContent).toContain('newly-discovered.zip')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('deliverable-row')).toBeNull()
   })
 
   it('清空后新生成的文件（mtime 晚于清理点）仍可见', async () => {
@@ -452,6 +453,61 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     fireEvent.click(screen.getByTestId('files-btn'))
     await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
     expect(screen.getByTestId('deliverable-row').textContent).toContain('new.zip')
+  })
+
+  // 2026-12-03 用户反馈：清空后重新输出「相同文件名」的文件不显示——
+  // 会话写入日志里的修改时间晚于清空点即视为新文件（文件系统 mtime 可能被复制保留旧值）。
+  it('清空后同名文件被重新写出（会话日志时间晚于清空点）仍可见', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValueOnce({
+      files: [{ path: 'D:\\proj-1\\release\\app.zip', mtimeMs: 1_000_000 }],
+      sessionWrites: [],
+      remote: false
+    })
+    render(<App />)
+    act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getAllByTestId('deliverable-row')).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('clear-records'))
+    expect(screen.queryByTestId('deliverable-row')).toBeNull()
+
+    // 同名文件重新写出：mtime 保留旧值，但会话日志里有清空后的新修改时间
+    vi.mocked(api.deliverablesGet).mockResolvedValueOnce({
+      files: [{ path: 'D:\\proj-1\\release\\app.zip', mtimeMs: 900_000 }],
+      sessionWrites: [],
+      modifiedAt: { 'D:\\proj-1\\release\\app.zip': Date.now() + 60_000 },
+      remote: false
+    })
+    fireEvent.click(screen.getByTestId('files-btn'))
+    fireEvent.click(screen.getByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    expect(screen.getByTestId('deliverable-row').textContent).toContain('app.zip')
+  })
+
+  it('清空后同名文件 mtime 未变（同一个旧文件）仍保持隐藏', async () => {
+    const api = installCwbMock({
+      projects: [pLocal],
+      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running' })]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: 'D:\\proj-1\\release\\app.zip', mtimeMs: 1_000_000 }],
+      sessionWrites: [],
+      remote: false
+    })
+    render(<App />)
+    act(() => useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] }))
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    await waitFor(() => expect(screen.getByTestId('deliverable-row')).toBeDefined())
+    fireEvent.click(screen.getByTestId('clear-records'))
+    fireEvent.click(screen.getByTestId('files-btn'))
+    fireEvent.click(screen.getByTestId('files-btn'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('deliverable-row')).toBeNull()
   })
 
   // 2026-12-01 所有者反馈：未开过下载记录浮窗时，点[下载]也必须看到记录

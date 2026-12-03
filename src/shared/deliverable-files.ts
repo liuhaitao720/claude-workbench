@@ -54,6 +54,11 @@ const PACKAGE_EXTENSIONS = new Set([
   'msi'
 ])
 
+/** 远程 find 生成 -name 子句用；与上面两个 Set 同源，避免 JS 与 shell 口径漂移 */
+export const DELIVERABLE_EXTENSIONS: readonly string[] = [
+  ...new Set([...DESIGN_DOC_EXTENSIONS, ...PACKAGE_EXTENSIONS])
+].sort()
+
 /** 明显的代理/项目辅助文档，虽是 .md 但不属交付物 */
 const HELPER_DOC_NAMES = new Set(['claude.md', 'codebuddy.md', 'agents.md'])
 

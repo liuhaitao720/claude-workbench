@@ -133,7 +133,13 @@ const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
  * 清单（.cwb/deliverables.json）是人工约定；代理只输出文件而未维护清单时以本函数兜底展示。
  * 同样尾读 512KB + 逆扫——运行中任务最近写入必然在尾部；半行/坏行跳过。
  */
-export function readWrittenFiles(file: string): string[] {
+/** 2026-12-03：会话写入记录（路径 + jsonl 里的时间戳，用于浮窗「清空后写入的才显示」） */
+export interface WrittenFile {
+  path: string
+  at: number
+}
+
+export function readWrittenFilesWithTime(file: string): WrittenFile[] {
   if (!existsSync(file)) return []
   const size = statSync(file).size
   if (size <= 0) return []
@@ -145,8 +151,15 @@ export function readWrittenFiles(file: string): string[] {
   } finally {
     closeSync(fd)
   }
-  const out: string[] = []
+  const out: WrittenFile[] = []
+  const seen = new Set<string>()
   const lines = buf.toString('utf8').split('\n')
+  const add = (p: unknown, ts: unknown): void => {
+    if (typeof p !== 'string' || p === '' || seen.has(p)) return
+    seen.add(p)
+    const parsed = typeof ts === 'string' ? Date.parse(ts) : NaN
+    out.push({ path: p, at: Number.isFinite(parsed) ? parsed : 0 })
+  }
   for (let i = lines.length - 1; i >= 0 && out.length < 30; i--) {
     const line = lines[i] ?? ''
     // CodeBuddy 的 arguments 是转义 JSON（文本里是 \"file_path\"），故只匹配字段名本身
@@ -155,13 +168,13 @@ export function readWrittenFiles(file: string): string[] {
       const o = JSON.parse(line) as {
         type?: string
         name?: string
+        timestamp?: unknown
         arguments?: string
         message?: { content?: Array<{ type?: string; name?: string; input?: { file_path?: unknown } }> }
       }
       for (const c of o.message?.content ?? []) {
         if (c?.type !== 'tool_use' || typeof c.name !== 'string' || !WRITE_TOOLS.has(c.name)) continue
-        const p = c.input?.file_path
-        if (typeof p === 'string' && p !== '' && !out.includes(p)) out.push(p)
+        add(c.input?.file_path, o.timestamp)
       }
       // CodeBuddy：{"type":"function_call","name":"Edit","arguments":"{\"file_path\": ...}"}
       if (
@@ -171,14 +184,17 @@ export function readWrittenFiles(file: string): string[] {
         typeof o.arguments === 'string'
       ) {
         const a = JSON.parse(o.arguments) as { file_path?: unknown }
-        const p = a.file_path
-        if (typeof p === 'string' && p !== '' && !out.includes(p)) out.push(p)
+        add(a.file_path, o.timestamp)
       }
     } catch {
       continue
     }
   }
   return out
+}
+
+export function readWrittenFiles(file: string): string[] {
+  return readWrittenFilesWithTime(file).map((w) => w.path)
 }
 
 /**

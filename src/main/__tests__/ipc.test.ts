@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -266,25 +266,70 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
     expect(h.openExternalCalls).toHaveLength(1) // 拒绝路径不触系统浏览器
   })
 
-  it('DeliverablesGet：自动发现构建输出（Bash/electron-builder 产出的包，不经 Write/Edit 也无清单）', async () => {
-    const projDir = join(h.tempDir, 'work', 'artifacts')
-    mkdirSync(join(projDir, 'release'), { recursive: true })
+  it('DeliverablesGet：自动重建清单（无目录白名单，deploy/*.zip 命中；保留人工条目；幂等）', async () => {
+    const projDir = join(h.tempDir, 'work', 'auto-manifest')
+    mkdirSync(join(projDir, 'deploy'), { recursive: true })
+    mkdirSync(join(projDir, 'docs'), { recursive: true })
     mkdirSync(join(projDir, 'src'), { recursive: true })
-    writeFileSync(join(projDir, 'release', 'app-2.4.1.zip'), 'zip')
-    writeFileSync(join(projDir, 'release', 'app_2.4.1_amd64.deb'), 'deb')
-    writeFileSync(join(projDir, 'src', 'main.ts'), 'source')
+    mkdirSync(join(projDir, 'node_modules', 'pkg'), { recursive: true })
     const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, projDir)
     const task = await invoke<TaskRecord>(IpcChannels.TasksCreate, proj.id, '打包', {
       isolation: 'shared'
     })
-    const r = await invoke<{ files: Array<{ path: string; label?: string }>; sessionWrites: string[] }>(
-      IpcChannels.DeliverablesGet,
-      task.id
+    // 文件产物时间晚于任务创建时间（扫描时间下界）
+    const fresh = new Date(Date.parse(task.createdAt) + 10_000)
+    const writeFresh = (p: string) => {
+      writeFileSync(p, 'x')
+      utimesSync(p, fresh, fresh)
+    }
+    writeFresh(join(projDir, 'deploy', 'PDM-Install-1.0.5-partial.zip'))
+    writeFresh(join(projDir, 'docs', 'manual.md'))
+    writeFresh(join(projDir, 'src', 'main.ts'))
+    writeFresh(join(projDir, 'node_modules', 'pkg', 'dist.zip'))
+    const stale = join(projDir, 'deploy', 'old.pdf')
+    writeFileSync(stale, 'x')
+    const past = new Date('2020-01-01T00:00:00Z')
+    utimesSync(stale, past, past)
+
+    // 预置人工条目（label 必须保留）+ 旧自动条目（重建时应剔除）
+    const manifestPath = join(projDir, '.cwb', 'deliverables.json')
+    mkdirSync(join(projDir, '.cwb'), { recursive: true })
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        files: [
+          { path: 'docs/manual.md', label: '手工文档' },
+          { path: 'deploy/stale-auto.zip', auto: true }
+        ]
+      })
     )
-    expect(r.files.map((f) => f.path).sort()).toEqual(
-      [join(projDir, 'release', 'app-2.4.1.zip'), join(projDir, 'release', 'app_2.4.1_amd64.deb')].sort()
+
+    type Result = {
+      files: Array<{ path: string; label?: string; auto?: boolean }>
+      sessionWrites: string[]
+    }
+    const r = await invoke<Result>(IpcChannels.DeliverablesGet, task.id)
+    const paths = r.files.map((f) => f.path)
+    expect(paths).toContain(join(projDir, 'deploy', 'PDM-Install-1.0.5-partial.zip'))
+    expect(paths).toContain(join(projDir, 'docs', 'manual.md'))
+    expect(paths).not.toContain(join(projDir, 'src', 'main.ts'))
+    expect(paths.some((p) => p.includes('node_modules'))).toBe(false)
+    expect(paths).not.toContain(stale)
+    expect(paths).not.toContain(join(projDir, 'deploy', 'stale-auto.zip'))
+
+    const stored = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      files: Array<{ path: string; label?: string; auto?: boolean }>
+    }
+    expect(stored.files).toEqual(
+      expect.arrayContaining([
+        { path: 'docs/manual.md', label: '手工文档' },
+        { path: 'deploy/PDM-Install-1.0.5-partial.zip', auto: true }
+      ])
     )
-    expect(r.files.some((f) => f.path.endsWith('main.ts'))).toBe(false)
+    expect(stored.files.some((f) => f.path === 'deploy/stale-auto.zip')).toBe(false)
+
+    const r2 = await invoke<Result>(IpcChannels.DeliverablesGet, task.id)
+    expect(r2.files.map((f) => f.path).sort()).toEqual([...paths].sort())
   })
 
   it('createTask(shared)：新会话参数、cwd=项目根、running 落档并广播 TaskUpdate', async () => {

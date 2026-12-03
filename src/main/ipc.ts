@@ -1,8 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { EVENT_CHANNELS, IpcChannels } from '../shared/ipc-channels'
 import { translate } from '../shared/i18n'
 import type {
@@ -103,17 +103,25 @@ import {
   readObservedModels,
   readRecentUserTexts,
   sessionFileFor,
-  readWrittenFiles
+  readWrittenFiles,
+  readWrittenFilesWithTime
 } from './claude-usage'
 import { getAdapter } from './agents/registry'
 import { codebuddyProjectDirName } from './agents/codebuddy'
 import { TokenGovernor, type PersistedState } from './token-governor'
 import { inputDraft } from './input-draft'
 import {
-  DELIVERABLE_OUTPUT_DIRS,
-  discoverOutputArtifacts,
+  buildRemoteFindCommand,
+  filterDeliverableCandidates,
+  lowerBoundMs,
+  mergeDeliverables,
   parseDeliverables,
-  sortByMtimeDesc
+  parseRemoteFindOutput,
+  scanLocalDeliverables,
+  sortByMtimeDesc,
+  toStoredFiles,
+  type DeliverableItem,
+  type ScannedFile
 } from './deliverables'
 import type { PtyBackend } from './pty-backend'
 import { RemotePtyHub } from './remote-pty'
@@ -2813,13 +2821,109 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     tokenGovernor.wrapupCompact(taskId)
   })
 
+  // 2026-12-03：清单由打开浮窗时自动重建——泛型扫描（无目录白名单）+ 扩展名白名单，
+  // 写回 .cwb/deliverables.json 后再解析展示；人工条目的 label 保留。
   ipcMain.handle(IpcChannels.DeliverablesGet, async (_e, taskId: unknown) => {
     if (typeof taskId !== 'string') return { files: [], sessionWrites: [] }
     const task = ctx.tasks.list().find((t) => t.id === taskId)
     if (task === undefined) return { files: [], sessionWrites: [] }
     const cid = ctx.projects.get(task.projectId)?.connectionId
     const manifestPath = `${task.cwd}/.cwb/deliverables.json`
+    const mode: 'posix' | 'platform' = cid === undefined ? 'platform' : 'posix'
+    const bound = lowerBoundMs(task.createdAt)
     try {
+      // 1) 泛型扫描：覆盖 deploy/ 等任意输出目录，不枚举目录名
+      let rawFiles: ScannedFile[] = []
+      try {
+        rawFiles =
+          cid === undefined
+            ? scanLocalDeliverables(task.cwd, bound)
+            : parseRemoteFindOutput(
+                (await ctx.connection.exec(cid, buildRemoteFindCommand(task.cwd))).stdout
+              )
+      } catch {
+        rawFiles = []
+      }
+      const discovered: DeliverableItem[] = filterDeliverableCandidates(rawFiles, bound).map(
+        (f) => ({ path: f.path, auto: true })
+      )
+
+      // 2) 读旧清单：不存在/SFTP 读失败降级为空，不拖垮自动发现
+      let parsed: DeliverableItem[] = []
+      let sftp: Awaited<ReturnType<typeof ctx.connection.sftp>> | undefined
+      try {
+        if (cid === undefined) {
+          if (existsSync(manifestPath)) {
+            parsed = parseDeliverables(readFileSync(manifestPath, 'utf8'), task.cwd, mode)
+          }
+        } else {
+          sftp = await ctx.connection.sftp(cid)
+          const st = await sftp.statFile!(manifestPath)
+          if (st.exists && !st.isDir && st.size <= 256 * 1024) {
+            const buf = await sftp.readRange!(manifestPath, 0, st.size)
+            parsed = parseDeliverables(buf.toString('utf8'), task.cwd, 'posix')
+          }
+        }
+      } catch {
+        parsed = []
+      }
+
+      // 3) 合并 + 写回；写入失败不抛，内存结果继续展示
+      const merged = mergeDeliverables(parsed, discovered, task.cwd, mode)
+      const body = JSON.stringify({ files: toStoredFiles(merged, task.cwd, mode) }, null, 2)
+      try {
+        if (cid === undefined) {
+          mkdirSync(dirname(manifestPath), { recursive: true })
+          const tmp = `${manifestPath}.tmp`
+          writeFileSync(tmp, body, 'utf8')
+          renameSync(tmp, manifestPath)
+        } else {
+          if (sftp === undefined) sftp = await ctx.connection.sftp(cid)
+          if (typeof sftp.mkdir === 'function') {
+            try {
+              await sftp.mkdir(`${task.cwd}/.cwb`)
+            } catch {
+              // 目录已存在
+            }
+          }
+          await sftp.writeFile(manifestPath, Buffer.from(body, 'utf8'))
+        }
+      } catch {
+        // 写失败降级：下面按内存中的 body 解析展示
+      }
+      // 从写回文本解析，保持 label / 相对路径口径与人工编辑一致
+      const manifestFiles = parseDeliverables(body, task.cwd, mode)
+
+      // 4) sessionWrites（Write/Edit 兜底，口径不变）
+      // 2026-12-03：会话写入日志带时间戳——浮窗「清空只记时间点」时用它判断
+      // 同名文件是否在清空之后被重新写出（文件系统 mtime 可能被复制保留成旧值）。
+      const writtenWithTime =
+        task.sessionId === '' || cid !== undefined
+          ? []
+          : readWrittenFilesWithTime(getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId))
+      const sessionWritesRaw =
+        task.sessionId === ''
+          ? []
+          : cid === undefined
+            ? writtenWithTime
+                .map((w) => ({ ...w, path: isAbsolute(w.path) ? w.path : join(task.cwd, w.path) }))
+                .filter((w) => existsSync(w.path))
+                .map((w) => w.path)
+            : await readRemoteWrittenFiles(cid, task.cwd, task.sessionId, task.agentId)
+      const modifiedAt: Record<string, number> = {}
+      for (const w of writtenWithTime) {
+        if (w.at <= 0) continue
+        const p = isAbsolute(w.path) ? w.path : join(task.cwd, w.path)
+        modifiedAt[p] = Math.max(modifiedAt[p] ?? 0, w.at)
+      }
+
+      // 5) 按路径去重 + mtime 倒序（最新生成在最上）
+      const seen = new Set<string>()
+      const files = [...manifestFiles].filter((f) => {
+        if (seen.has(f.path)) return false
+        seen.add(f.path)
+        return cid !== undefined || existsSync(f.path)
+      })
       if (cid === undefined) {
         const mtimeOf = (p: string): number => {
           try {
@@ -2828,88 +2932,25 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
             return 0
           }
         }
-        const manifestFiles = existsSync(manifestPath)
-          ? parseDeliverables(readFileSync(manifestPath, 'utf8'), task.cwd).filter((f) => existsSync(f.path))
-          : []
-        // v2.4.2：自动发现构建输出（Bash/electron-builder 产出不经 Write/Edit，清单又需手维护）
-        const localDirEntries: Record<string, Array<{ name: string; isDir: boolean }>> = {}
-        for (const d of DELIVERABLE_OUTPUT_DIRS) {
-          try {
-            localDirEntries[d] = readdirSync(join(task.cwd, d), { withFileTypes: true })
-              .filter((e) => e.isFile())
-              .map((e) => ({ name: e.name, isDir: false }))
-          } catch {
-            localDirEntries[d] = []
-          }
+        return {
+          files: sortByMtimeDesc(
+            files.map((f) => ({ ...f, mtimeMs: mtimeOf(f.path) })),
+            (f) => f.mtimeMs
+          ),
+          sessionWrites: sortByMtimeDesc(sessionWritesRaw, mtimeOf),
+          modifiedAt
         }
-        const discovered = discoverOutputArtifacts(task.cwd, 'platform', localDirEntries)
-        const seen = new Set<string>()
-        const merged = [...manifestFiles, ...discovered].filter((f) => {
-          if (seen.has(f.path)) return false
-          seen.add(f.path)
-          return existsSync(f.path)
-        })
-        const files = sortByMtimeDesc(
-          merged.map((f) => ({ ...f, mtimeMs: mtimeOf(f.path) })),
+      }
+      const mtimes = await remoteMtimeMap(cid, [...files.map((f) => f.path), ...sessionWritesRaw])
+      return {
+        files: sortByMtimeDesc(
+          files.map((f) => ({ ...f, mtimeMs: mtimes.get(f.path) ?? 0 })),
           (f) => f.mtimeMs
-        )
-        const written =
-          task.sessionId === ''
-            ? []
-            : readWrittenFiles(getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId))
-                .map((p) => (isAbsolute(p) ? p : join(task.cwd, p)))
-                .filter((p) => existsSync(p))
-        // 2026-12-01 所有者指令：记录按时间倒序（最新生成在最上）
-        const sessionWrites = sortByMtimeDesc(written, mtimeOf)
-        return { files, sessionWrites }
+        ),
+        remote: true,
+        sessionWrites: sortByMtimeDesc(sessionWritesRaw, (p) => mtimes.get(p) ?? 0),
+        modifiedAt
       }
-      const sessionWritesRaw =
-        task.sessionId === ''
-          ? []
-          : await readRemoteWrittenFiles(cid, task.cwd, task.sessionId, task.agentId)
-      const sftp = await ctx.connection.sftp(cid)
-      // v2.4.2：清单读取单独兜底——清单不存在/SFTP 读失败不应拖垮自动发现，
-      // 否则「代理没维护清单」的 CodeBuddy 任务连构建输出都看不到（整函数被 catch 返回空）。
-      let parsed: Array<{ path: string; label?: string }> = []
-      try {
-        const st = await sftp.statFile!(manifestPath)
-        if (st.exists && !st.isDir && st.size <= 256 * 1024) {
-          const buf = await sftp.readRange!(manifestPath, 0, st.size)
-          // 远程=POSIX 解析（Windows 宿主不得用 node:path 拼 VM 路径；2026-12-01 修复）
-          parsed = parseDeliverables(buf.toString('utf8'), task.cwd, 'posix')
-        }
-      } catch {
-        parsed = []
-      }
-      // v2.4.2：远程构建输出自动发现（SFTP listAll，仅顶层文件）
-      const remoteDirEntries: Record<string, Array<{ name: string; isDir: boolean }>> = {}
-      if (sftp.listAll !== undefined) {
-        for (const d of DELIVERABLE_OUTPUT_DIRS) {
-          try {
-            remoteDirEntries[d] = (await sftp.listAll(`${task.cwd}/${d}`)).map((e) => ({
-              name: e.name,
-              isDir: e.isDir
-            }))
-          } catch {
-            remoteDirEntries[d] = []
-          }
-        }
-      }
-      const discovered = discoverOutputArtifacts(task.cwd, 'posix', remoteDirEntries)
-      const seen = new Set<string>()
-      const merged = [...parsed, ...discovered].filter((f) => {
-        if (seen.has(f.path)) return false
-        seen.add(f.path)
-        return true
-      })
-      const mtimes = await remoteMtimeMap(cid, [...merged.map((f) => f.path), ...sessionWritesRaw])
-      const files = sortByMtimeDesc(
-        merged.map((f) => ({ ...f, mtimeMs: mtimes.get(f.path) ?? 0 })),
-        (f) => f.mtimeMs
-      )
-      // 2026-12-01 所有者指令：记录按时间倒序（最新生成在最上）
-      const sessionWrites = sortByMtimeDesc(sessionWritesRaw, (p) => mtimes.get(p) ?? 0)
-      return { files, remote: true, sessionWrites }
     } catch {
       return { files: [], remote: cid !== undefined }
     }

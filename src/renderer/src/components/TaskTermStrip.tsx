@@ -70,19 +70,19 @@ const SLOTS: Array<{
  */
 const FILES_CLEARED_KEY = 'cwb-files-cleared-v1'
 interface ClearedFilesState {
+  /** 2026-12-03：只记录清空时间点；文件是否在清空之后被写出由修改时间决定 */
   at: number
-  paths: string[]
 }
 function readClearedFiles(taskId: string): ClearedFilesState {
   try {
     const raw = window.localStorage.getItem(FILES_CLEARED_KEY)
     const map = (raw === null ? {} : JSON.parse(raw)) as Record<string, ClearedFilesState>
     const hit = map[taskId]
-    if (hit !== undefined && typeof hit.at === 'number' && Array.isArray(hit.paths)) return hit
+    if (hit !== undefined && typeof hit.at === 'number') return { at: hit.at }
   } catch {
     /* localStorage 不可用/坏数据——按未清空处理 */
   }
-  return { at: 0, paths: [] }
+  return { at: 0 }
 }
 /** R2：收工压缩提示的本地静默（确认/忽略后 30 分钟内不再出现） */
 const WRAPUP_DISMISS_KEY = 'cwb-wrapup-dismiss-v1'
@@ -395,15 +395,16 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     return () => window.removeEventListener('focus', onFocus)
   }, [filesOpen, task.id])
 
-  // v2.4.4 修复：清空只隐藏「清空时确实可见」的路径；清空后首次出现的新文件
-  // （如刚升级才被自动发现的旧打包件，mtime 早于清空时间）不得被时间点永久过滤。
-  // 已记录路径仅在 mtime 晚于清空时间（被重新生成）时重新可见。
-  const visibleFiles = deliverableFiles.filter((f) =>
-    !cleared.paths.includes(f.path) || (f.mtimeMs !== undefined && f.mtimeMs > cleared.at)
-  )
+  // 2026-12-03 所有者裁决：清空状态只记时间点；文件在清空之后有修改（会话写入日志
+  // 时间戳优先、文件系统 mtime 兜底）就显示——同名文件被重新输出同样会被识别为新文件。
+  const modifiedOf = (path: string, mtimeMs?: number): number =>
+    Math.max(mtimeMs ?? 0, files?.modifiedAt?.[path] ?? 0)
+  const isClearedHidden = (path: string, mtimeMs?: number): boolean =>
+    cleared.at > 0 && modifiedOf(path, mtimeMs) <= cleared.at
+  const visibleFiles = deliverableFiles.filter((f) => !isClearedHidden(f.path, f.mtimeMs))
   // 代理未维护清单时，会话写入的文件也要可见（与清单去重、且同样受清空过滤）
   const swRows = deliverableWrites.filter(
-    (p) => !cleared.paths.includes(p) && !visibleFiles.some((f) => f.path === p)
+    (p) => !isClearedHidden(p) && !visibleFiles.some((f) => f.path === p)
   )
 
   // 4 档=provider 配置 slotModels 原样加载（缺失的档不渲染）；当前值=会话实测→任务固定→空
@@ -475,11 +476,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                 data-testid="clear-records"
                 onClick={() => {
                   // 清空浮层全部记录：交付清单 + 会话写入 + 已结束的传输记录（进行中/排队保留）
-                  const paths = [
-                    ...deliverableFiles.map((f) => f.path),
-                    ...deliverableWrites
-                  ]
-                  writeClearedFiles(task.id, { at: Date.now(), paths: [...new Set(paths)] })
+                  writeClearedFiles(task.id, { at: Date.now() })
                   setFiles((prev) =>
                     prev === null ? null : { ...prev, files: [], sessionWrites: [] }
                   )

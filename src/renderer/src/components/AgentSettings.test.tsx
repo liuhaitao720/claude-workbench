@@ -116,6 +116,45 @@ describe('CodeBuddy 远程安装与模型说明', () => {
     expect(screen.getByRole('log')).toBeDefined()
   })
 
+  it('远程账号切换：按钮受「关闭任务窗口」门控，点击走交互式终端而非本地 CLI', async () => {
+    const api = installCwbMock({
+      projects: [],
+      tasks: [],
+      connections: [makeConnection({ id: 'c1', name: 'VM' })]
+    })
+    const spy = vi
+      .spyOn(useAppStore.getState(), 'openCodebuddyAccountShell')
+      .mockResolvedValue({ ok: true, sid: 'c1' })
+    render(<AgentSettings isLocalScope={false} connectionId="c1" onOpenSection={() => {}} />)
+    fireEvent.click(screen.getByRole('tab', { name: 'CodeBuddy' }))
+    const btn = screen.getByRole('button', { name: '切换账号' }) as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    fireEvent.click(screen.getByRole('checkbox', { name: '已关闭所有 CodeBuddy 任务窗口' }))
+    expect(btn.disabled).toBe(false)
+    fireEvent.click(btn)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(spy).toHaveBeenCalledWith('c1', '/login')
+    expect(api.codebuddyAccountCommand).not.toHaveBeenCalled()
+    spy.mockRestore()
+  })
+
+  it('远程作用域有打开的 CodeBuddy 任务时显示冲突提醒', () => {
+    installCwbMock({
+      projects: [],
+      tasks: [],
+      connections: [makeConnection({ id: 'c1', name: 'VM' })]
+    })
+    useAppStore.setState({
+      openTaskIds: ['t1'],
+      tasks: [makeTask({ id: 't1', projectId: 'p1', name: '跑着', agentId: 'codebuddy', status: 'running' })]
+    })
+    render(<AgentSettings isLocalScope={false} connectionId="c1" onOpenSection={() => {}} />)
+    fireEvent.click(screen.getByRole('tab', { name: 'CodeBuddy' }))
+    expect(screen.getByText(/仍有 CodeBuddy 任务窗口打开/)).toBeDefined()
+  })
+
   it('模型与费率改为文字提示（/model），不再有独立按钮', () => {
     installCwbMock({ projects: [], tasks: [] })
     render(<AgentSettings isLocalScope onOpenSection={() => {}} />)

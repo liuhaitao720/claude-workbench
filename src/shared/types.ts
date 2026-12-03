@@ -472,6 +472,8 @@ export interface DeliverableItem {
   label?: string
   /** 2026-12-01 所有者指令：文件生成时间（浮窗按此倒序）；读取失败=未知 */
   mtimeMs?: number
+  /** 2026-12-03：由工作台自动扫描写入清单（重建时剔除旧自动项，人工条目的 label 保留） */
+  auto?: boolean
 }
 
 export interface DeliverablesResult {
@@ -484,6 +486,11 @@ export interface DeliverablesResult {
    * 其输出的文件也能在此找到（本机 fs / 远程 VM jsonl）。
    */
   sessionWrites?: string[]
+  /**
+   * 2026-12-03：路径 → 最近修改时间（会话写入日志优先，文件系统 mtime 兜底）。
+   * 浮窗「清空记录」只记时间点，用本字段判断文件是否在清空之后被重新写出。
+   */
+  modifiedAt?: Record<string, number>
 }
 
 /** T1 上下文交接建议（main→renderer；TokenGovernor 判定压缩后仍高时推送） */

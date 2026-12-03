@@ -306,6 +306,18 @@ function cancelSshBootstrap(connectionId: string): void {
   sshBootstrapCancels.delete(connectionId)
 }
 
+// ── 2026-12-03 远程 CodeBuddy 账号切换：交互式 SSH shell 注入 ────────────
+// /login 是 TUI（↑↓ 选登录方式 + Enter），远程 exec 无 stdin，只能借 SSH PTY。
+// 与 bootstrap 注入分开管理：key 用实例 sid，互不取消。
+const sshAccountCancels = new Map<string, () => void>()
+const CODEBUDDY_TUI_READY_RE =
+  /(?:❯|›|Select login|登录方式|login method|输入 \/help|CodeBuddy Code|Welcome)/i
+
+function cancelCodebuddyAccountInjection(sid: string): void {
+  sshAccountCancels.get(sid)?.()
+  sshAccountCancels.delete(sid)
+}
+
 /**
  * 就绪判定（只看新输出）：静默 400ms / 某拍以提示符结尾 / 8s 兜底，先到先注入；
  * 注入后等 OSC 7（\x1b]7;）回执，未到重试一轮（仅一次）。
@@ -883,6 +895,15 @@ interface AppState {
    * 不改目录）；从竖条裸进 SSH 视图不注入改目录的脚本。
    */
   openSshConsole: (connectionId: string, dir?: string) => Promise<void>
+  /**
+   * 2026-12-03：远程 CodeBuddy 账号切换——打开交互式 SSH 控制台，分步注入
+   * `codebuddy` 与 `/login`|`/logout`，让用户在 TUI 里用 ↑↓/Enter 完成登录认证。
+   */
+  openCodebuddyAccountShell: (
+    connectionId: string,
+    command: '/login' | '/logout'
+  ) => Promise<{ ok: boolean; sid?: string; error?: string }>
+  cancelCodebuddyAccountShell: (sid: string) => void
   /** 关闭 SSH 控制台（断全部 shell，退出视图） */
   closeSshConsole: () => void
   /**
@@ -1660,6 +1681,95 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
+  // 2026-12-03：远程账号切换——复用交互式 SSH shell（exec 无 stdin，TUI 必须 PTY）
+  openCodebuddyAccountShell: async (connectionId, command) => {
+    if (get().connections.every((c) => c.id !== connectionId)) {
+      return { ok: false, error: 'connection not found' }
+    }
+    // 不带 dir：裸 shell 才不会有 PROMPT_COMMAND / OSC 7 注入干扰
+    await get().openSshConsole(connectionId)
+    const sid = get().sshConsoleCid
+    if (sid === null || sidCidOf(sid) !== connectionId) {
+      return { ok: false, error: 'ssh console unavailable' }
+    }
+    if (get().sshSessionDead || get().sshDeadCids.includes(sid)) {
+      return { ok: false, error: 'ssh session dead' }
+    }
+    cancelCodebuddyAccountInjection(sid)
+
+    const timers: Array<ReturnType<typeof setTimeout>> = []
+    const push = (fn: () => void, ms: number): ReturnType<typeof setTimeout> => {
+      const t = setTimeout(fn, ms)
+      timers.push(t)
+      return t
+    }
+    let off: (() => void) | undefined
+    let phase = 0
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      for (const t of timers) clearTimeout(t)
+      off?.()
+      off = undefined
+      sshAccountCancels.delete(sid)
+    }
+    sshAccountCancels.set(sid, finish)
+
+    // 阶段 B：TUI 起来了再送命令字，避免 /login 落在 shell 提示符上
+    const startTui = (): void => {
+      if (done || phase !== 0) return
+      phase = 1
+      if (promptSilence !== undefined) clearTimeout(promptSilence)
+      off?.()
+      off = undefined
+      // 分步注入（同 bootstrap 教训）：清行 → 文本 → 回车
+      window.cwb.writeSshShell(sid, '\u0003')
+      push(() => {
+        if (!done) window.cwb.writeSshShell(sid, 'codebuddy')
+      }, 120)
+      push(() => {
+        if (!done) window.cwb.writeSshShell(sid, '\r')
+      }, 240)
+
+      let fired = false
+      let tuiFallback: ReturnType<typeof setTimeout> | undefined
+      const sendCommand = (): void => {
+        if (done || fired) return
+        fired = true
+        off?.()
+        off = undefined
+        if (tuiFallback !== undefined) clearTimeout(tuiFallback)
+        window.cwb.writeSshShell(sid, command)
+        push(() => {
+          if (!done) window.cwb.writeSshShell(sid, '\r')
+        }, 120)
+        push(finish, 500)
+      }
+      off = onSshDataRaw(sid, (chunk) => {
+        if (done || fired) return
+        if (CODEBUDDY_TUI_READY_RE.test(chunk)) sendCommand()
+      })
+      // TUI 文本形态多变：兜底保证命令一定被送出
+      tuiFallback = push(sendCommand, 1_200)
+    }
+
+    // 阶段 A：复用 bootstrap 的提示符门（只看新输出，避免历史 banner 误触发）
+    let promptSilence: ReturnType<typeof setTimeout> | undefined
+    off = onSshDataRaw(sid, (chunk) => {
+      if (done || phase !== 0) return
+      if (promptSilence !== undefined) clearTimeout(promptSilence)
+      promptSilence = push(startTui, 400)
+      if (/(?:^|[\r\n])[^\r\n]*[$#%>]\s?$/.test(chunk)) startTui()
+    })
+    push(startTui, 8_000)
+    return { ok: true, sid }
+  },
+
+  cancelCodebuddyAccountShell: (sid) => {
+    cancelCodebuddyAccountInjection(sid)
+  },
+
   // W6（2026-12-01 所有者指令）：tab 栏「复制连接」开同连接新实例——继承源台跟随目录（有则 cd）
   duplicateSshConsole: async (sid) => {
     const cid = sidCidOf(sid)
@@ -1700,6 +1810,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     })
     for (const cid of open) {
       cancelSshBootstrap(cid)
+      cancelCodebuddyAccountInjection(cid)
       discardSshData(cid)
       sshDirIntent.delete(cid)
       void window.cwb.closeSshShell(cid)
@@ -1776,6 +1887,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const s = get()
     if (!s.sshOpenCids.includes(connectionId)) return
     cancelSshBootstrap(connectionId)
+    cancelCodebuddyAccountInjection(connectionId)
     discardSshData(connectionId)
     sshDirIntent.delete(connectionId)
     void window.cwb.closeSshShell(connectionId)

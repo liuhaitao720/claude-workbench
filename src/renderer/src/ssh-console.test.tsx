@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App } from './App'
 import { installCwbMock, makeConnection, makeProject, makeTask } from './test-helpers'
-import { useAppStore } from './store'
+import { emitSshData, useAppStore } from './store'
 
 /**
  * v2.1.0 SSH 纯终端（不启 claude CLI）：入口/虚拟 tab/三态互斥/数据流装配/
@@ -608,5 +608,50 @@ describe('v2.2.1 定向开台引导幕布 + 面板直达（脚本回显不可见
     await act(async () => {})
     const panelCalls = vi.mocked(api.listRemoteFiles).mock.calls.filter((c) => c[0] === 'c1')
     expect(panelCalls.every((c) => c[1] === '/home/dev/r')).toBe(true)
+  })
+})
+
+// 2026-12-03 远程 CodeBuddy 账号切换：交互式 SSH shell 分步注入
+describe('远程 CodeBuddy 账号切换（交互式终端）', () => {
+  it('提示符后启动 codebuddy，TUI 就绪后送 /login；之前零写入', async () => {
+    const api = installCwbMock({ projects: [pRemote], tasks: [], connections: [conn1, conn2] })
+    const p = useAppStore.getState().openCodebuddyAccountShell('c1', '/login')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const writes = () => vi.mocked(api.writeSshShell).mock.calls.map((c) => c[1])
+    expect(writes()).toHaveLength(0)
+
+    act(() => emitSshData({ connectionId: 'c1', data: '\r\nuser@vm:~$ ' }))
+    await waitFor(() => expect(writes()).toContain('codebuddy'))
+    expect(writes()).not.toContain('/login')
+
+    act(() => emitSshData({ connectionId: 'c1', data: '\r\n❯ ' }))
+    await waitFor(() => expect(writes()).toContain('/login'))
+    await waitFor(() => expect(writes().at(-1)).toBe('\r'))
+    expect(await p).toMatchObject({ ok: true, sid: 'c1' })
+  })
+
+  it('就绪前取消，则不再送命令字', async () => {
+    const api = installCwbMock({ projects: [pRemote], tasks: [], connections: [conn1, conn2] })
+    void useAppStore.getState().openCodebuddyAccountShell('c1', '/logout')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const writes = () => vi.mocked(api.writeSshShell).mock.calls.map((c) => c[1])
+    act(() => emitSshData({ connectionId: 'c1', data: '\r\nuser@vm:~$ ' }))
+    await waitFor(() => expect(writes()).toContain('codebuddy'))
+    useAppStore.getState().cancelCodebuddyAccountShell('c1')
+    act(() => emitSshData({ connectionId: 'c1', data: '\r\n❯ ' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(writes()).not.toContain('/logout')
+  })
+
+  it('无连接时返回失败且不写终端', async () => {
+    installCwbMock({ projects: [], tasks: [], connections: [] })
+    const r = await useAppStore.getState().openCodebuddyAccountShell('missing', '/login')
+    expect(r).toMatchObject({ ok: false })
   })
 })
